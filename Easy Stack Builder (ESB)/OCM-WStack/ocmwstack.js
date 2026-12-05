@@ -3,7 +3,7 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const syncFs = require('node:fs');
-const { pipeline } = require('node:stream/promises');
+const { fullLog, logMetadata } = require('./lib/deployment-log');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -42,8 +42,8 @@ function execute(action, directory, onProgress, signal, backupDirectory, logDire
   return new Promise((resolve, reject) => {
     const resultFile = path.join(directory, 'result.json');
     let lastPhase;
-    const stdoutLog = syncFs.openSync(path.join(logDirectory, 'script.stdout'), 'a', 0o600);
-    const stderrLog = syncFs.openSync(path.join(logDirectory, 'script.stderr'), 'a', 0o600);
+
+
     const child = spawn('bash', [
       path.join(__dirname, 'deploy.sh'), action,
       '--config', path.join(directory, 'config.json'),
@@ -58,14 +58,6 @@ function execute(action, directory, onProgress, signal, backupDirectory, logDire
     let cancelled = false;
     let outputError;
     let spawnError;
-    function writeRaw(fd, data) {
-      try { syncFs.writeSync(fd, data); }
-      catch (error) {
-        outputError = Object.assign(new Error(`Cannot write deployment log: ${error.code || error.message}.`), { code: 'LOG_WRITE' });
-        cancel();
-      }
-    }
-
     function cancel() {
       if (cancelled) return;
       cancelled = true;
@@ -78,15 +70,15 @@ function execute(action, directory, onProgress, signal, backupDirectory, logDire
       if (finished) return;
       finished = true;
       clearTimeout(killTimer);
-      syncFs.closeSync(stdoutLog);
-      syncFs.closeSync(stderrLog);
+
+
       signal.removeEventListener('abort', cancel);
       if (error) reject(error);
       else resolve(result);
     }
 
     const progress = readline.createInterface({ input: child.stderr });
-    child.stderr.on('data', data => writeRaw(stderrLog, data));
+
     progress.on('line', line => {
       if (line.length > 65536) return;
       try {
@@ -96,11 +88,11 @@ function execute(action, directory, onProgress, signal, backupDirectory, logDire
           onProgress(event);
         }
       } catch {
-        // Unstructured stderr is retained in the full log on output 3.
+        // Unstructured stderr may contain credentials; do not retain it.
       }
     });
     child.stdout.on('data', data => {
-      writeRaw(stdoutLog, data);
+
       if (outputError) return;
       output += data.toString();
       if (Buffer.byteLength(output) > 8 * 1024 * 1024) {
@@ -156,50 +148,6 @@ function execute(action, directory, onProgress, signal, backupDirectory, logDire
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
   });
-}
-
-/** Assemble raw files after Bash closes, including interrupted commands. */
-async function fullLog(directory, summary) {
-  const filename = path.join(directory, 'deployment.log');
-  await fs.writeFile(filename, `OCM W-Stack deployment log\n${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600 });
-  async function appendFile(label, file) {
-    try { await fs.access(file); } catch { return; }
-    await fs.appendFile(filename, `\n===== ${label} =====\n`);
-    const handle = await fs.open(file, 'r');
-    const sample = Buffer.alloc(4096);
-    const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
-    await handle.close();
-    if (sample.subarray(0, bytesRead).includes(0)) {
-      await fs.appendFile(filename, '[Binary output, base64]\n' + (await fs.readFile(file)).toString('base64'));
-    } else await pipeline(syncFs.createReadStream(file), syncFs.createWriteStream(filename, { flags: 'a' }));
-    await fs.appendFile(filename, '\n');
-  }
-  await appendFile('Progress events', path.join(directory, 'progress.jsonl'));
-  await appendFile('Script stderr', path.join(directory, 'script.stderr'));
-  await appendFile('Script stdout', path.join(directory, 'script.stdout'));
-  await appendFile('Script exit', path.join(directory, 'process.json'));
-  const commands = [];
-  for (const name of await fs.readdir(directory)) {
-    if (name.startsWith('shell-error.')) await appendFile('Shell error', path.join(directory, name));
-    if (!name.startsWith('command.')) continue;
-    const dir = path.join(directory, name);
-    let start = {};
-    try { start = JSON.parse(await fs.readFile(path.join(dir, 'start.json'), 'utf8')); } catch {}
-    commands.push({ name, dir, start });
-  }
-  commands.sort((a, b) => Number(a.start.startedEpoch || 0) - Number(b.start.startedEpoch || 0) ||
-    String(a.start.startedAt).localeCompare(String(b.start.startedAt)) || a.name.localeCompare(b.name));
-  for (const command of commands) {
-    await appendFile(`${command.name}: start`, path.join(command.dir, 'start.json'));
-    await appendFile(`${command.name}: command`, path.join(command.dir, 'command.txt'));
-    await appendFile(`${command.name}: stdout`, path.join(command.dir, 'stdout'));
-    await appendFile(`${command.name}: stderr`, path.join(command.dir, 'stderr'));
-    if (!syncFs.existsSync(path.join(command.dir, 'end.json'))) {
-      await fs.appendFile(filename, '\nCommand completion was not recorded before the script stopped.\n');
-    } else await appendFile(`${command.name}: end`, path.join(command.dir, 'end.json'));
-  }
-  await fs.appendFile(filename, `\n===== Final result =====\n${JSON.stringify(summary.result, null, 2)}\n`);
-  return { filename, payload: await fs.readFile(filename, 'utf8') };
 }
 
 /** Reconstruct an interrupted run from a persistent user directory. */
@@ -289,7 +237,7 @@ module.exports = function register(RED) {
         const payload = { timestamp: new Date().toISOString(), action, ...event, access };
         if (logDirectory) {
           try {
-            syncFs.appendFileSync(path.join(logDirectory, 'progress.jsonl'), JSON.stringify(payload) + '\n', { mode: 0o600 });
+            syncFs.appendFileSync(path.join(logDirectory, 'progress.jsonl'), JSON.stringify(logMetadata(payload)) + '\n', { mode: 0o600 });
             if (runInfo && (event.type === 'phase' || Array.isArray(event.gatewayAddresses))) {
               runInfo = { ...runInfo, access, lastPhase, lastEventAt: payload.timestamp };
               const file = path.join(logDirectory, 'run.json');
@@ -356,13 +304,13 @@ module.exports = function register(RED) {
             if (!logDirectory) throw new Error('Log directory could not be created.');
             const log = await fullLog(logDirectory, { action, startedAt, finishedAt: new Date().toISOString(), result });
             await writeJson(path.join(logDirectory, 'run.json'), { ...runInfo,
-              state: 'finished', finishedAt: new Date().toISOString(), result });
+              state: 'finished', finishedAt: new Date().toISOString(), result: logMetadata(result) });
             logMessage = { _msgid: msg._msgid, topic: 'ocm-wstack/log', ...log,
               action, status: result.status, access, complete: !progressLogError && result.code !== 'LOG_WRITE',
               ...(progressLogError ? { logError: progressLogError.message } : {}) };
           } catch (error) {
             logMessage = { _msgid: msg._msgid, topic: 'ocm-wstack/log', action, status: result.status, access,
-              complete: false, payload: `Full log could not be assembled: ${error.message}\n${JSON.stringify(result)}`, logDirectory };
+              complete: false, payload: `Full log could not be assembled: ${error.message}\n${JSON.stringify(logMetadata(result))}`, logDirectory };
           }
           if (!closed) send([finalMessage, null, logMessage]);
           try {

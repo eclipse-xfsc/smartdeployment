@@ -2,6 +2,8 @@
 
 # OCM W-Stack: helper services replaceable by ORCE, with effort calculation
 
+> The effort figures below are the historical contractor estimate, not newly approved estimates. The 4 December functional candidate implements owned-tenant issuer bootstrap and endpoint repair in ORCE; the managed registration CronJob remains in the full-stack path. No removal or replacement of all native helper services is claimed. See [REVIEW-DECISIONS.md](REVIEW-DECISIONS.md).
+
 | Item | Value |
 |---|---|
 | Change request | CR01, item 2 (FACIS ESB ICAM, contract identifier `FACIS.ESB_ICAM`) |
@@ -143,7 +145,7 @@ C1 in section 4 (health connection of H5 to H7 and of the native services that O
 - **Function:** a `curl` container sends `PUT http://dummycontentsigner:8080/internal/tenants/<tenant>` with `credentialIssuer`, `authorizationServers`, `credentialEndpoint`, `nonceEndpoint`, `statusEndpoint` and `schemaEndpoint`. It runs once as a Helm hook and then every 15 minutes (96 job pods per day), because the dummy content signer keeps the registry in memory only.
 - **Interfaces:** outbound HTTP to S12 only. **State:** none in the job; the target state is in S12 memory.
 - **Security relevance:** medium. `/internal/tenants` on S12 has no authentication and is reachable only inside the cluster. A wrong registration changes the published issuer metadata.
-- **Can ORCE replace it: Yes.** The class `IssuerBootstrap` in `flows.json` already checks the registration every 30 s and can register when it is missing. Two gaps: the ORCE body lacks `nonceEndpoint`, `statusEndpoint` and `schemaEndpoint`, and the comparison ignores these fields. Without fixing both, switching to `managedUpstreamTenant: false` would publish incomplete metadata.
+- **Can ORCE replace it: Yes, subject to the deployment ownership decision.** The current `IssuerBootstrap` checks all six registration fields, including nonce, status and schema endpoints. With `managedUpstreamTenant: false`, it repairs missing or mismatching metadata and waits 35 seconds for publication. The default managed mode never overwrites an external tenant. For a separately hosted UI, configure `issuerPublicOrigin` and the actual `issuerCredentialEndpoint`; the UI origin remains independent. Removing the native registration job is a separate reviewed deployment change, not a result of this candidate classification.
 - **ORCE flows needed:** extend the `issuer-bootstrap` library (full body, full comparison, defined handling of conflicts); keep the 30 s cycle; report the state in `/health/ready`.
 - **Deployment changes:** `tenantRegistration.enabled: false` in the tenant values; `managedUpstreamTenant: false` in `runtime-config.json`; remove the existing Job and CronJob on upgrade.
 - **Dependencies:** S12, or none after H3 (the registry then lives in ORCE).

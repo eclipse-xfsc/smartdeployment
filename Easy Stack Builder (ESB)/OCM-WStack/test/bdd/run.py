@@ -13,7 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parents[1]
-COUNTS = {'core': 15, 'credential': 3, 'clearing': 1, 'refresh': 1}
+COUNTS = {'core': 15, 'credential': 3, 'clearing': 1, 'refresh': 1, 'functional': 19,
+          'cross-ocm': 9}
+TAGS = {'functional': ('core', 'credential', 'refresh')}
 
 
 def git(*arguments):
@@ -34,12 +36,15 @@ def main():
     args = parser.parse_args()
     if not args.check:
         required = ['OCM_BASE_URL', 'OCM_USERNAME', 'OCM_PASSWORD']
-        if args.suite in ('credential', 'refresh'):
+        if args.suite in ('credential', 'refresh', 'functional'):
             required += ['OCM_CREDENTIAL_ID']
         if args.suite == 'clearing':
             required += ['OCM_CLEARING_INPUTS_FILE']
-        if args.suite == 'refresh':
+        if args.suite in ('refresh', 'functional'):
             required += ['OCM_REFRESH_BODY_FILE']
+        if args.suite == 'cross-ocm':
+            required += ['OCM_ISSUER_DID', 'OCM_PEER_BASE_URL', 'OCM_PEER_USERNAME',
+                         'OCM_PEER_PASSWORD', 'OCM_PEER_ISSUER_DID']
         missing = [name for name in required if not os.environ.get(name)]
         if missing:
             parser.error('Missing environment variables: ' + ', '.join(missing))
@@ -71,8 +76,10 @@ def main():
                       for p in ROOT.rglob('*') if p.is_file()
                       and '__pycache__' not in p.parts and p.suffix != '.pyc'}
     report = output / 'behave.json'
-    arguments = [str(ROOT / 'features'), '--tags', '@' + args.suite,
-                 '--format', 'json', '--outfile', str(report), '--no-snippets']
+    selected_tags = TAGS.get(args.suite, (args.suite,))
+    arguments = [str(ROOT / 'features'), '--tags', ' or '.join('@' + tag for tag in selected_tags),
+                 '--format', 'json', '--outfile', str(report), '--no-snippets',
+                 '-D', 'evidence_dir=' + str(output)]
     if args.check:
         arguments += ['--dry-run']
     else:
@@ -84,7 +91,7 @@ def main():
         exit_code = behave_main(arguments)
         features = json.loads(report.read_text())
         scenarios = [item for feature in features for item in feature.get('elements', [])
-                     if item.get('type') == 'scenario' and args.suite in item.get('tags', [])]
+                     if item.get('type') == 'scenario' and any(tag in item.get('tags', []) for tag in selected_tags)]
         if len(scenarios) != COUNTS[args.suite]:
             raise AssertionError('Selected scenario count is incorrect.')
         names = [item['name'] for item in scenarios]
@@ -100,6 +107,10 @@ def main():
             steps = [step for item in scenarios for step in item.get('steps', [])]
             if not steps or any(step.get('result', {}).get('status') != 'passed' for step in steps):
                 raise AssertionError('Every selected step must execute successfully.')
+            if args.suite == 'cross-ocm':
+                cleanup = json.loads((output / 'cross-ocm-cleanup.json').read_text())
+                if cleanup.get('passed') is not True:
+                    raise AssertionError('Cross-OCM cleanup or baseline preservation failed.')
     except (Exception, SystemExit) as error:
         failure = str(error) if isinstance(error, AssertionError) else 'BDD execution did not complete.'
         exit_code = 1

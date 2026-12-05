@@ -16,12 +16,17 @@
     "ocmwstack.js",
     "ocmwstack.html",
     "deploy.sh",
-    "deployment",
+    "deployment/*.sh",
+    "deployment/*.py",
+    "deployment/templates",
+    "lib",
     "upstream-lock.json",
     "README.md",
+    "docs",
     "charts-runtime",
     "charts-gateway",
-    "charts-dashboards"
+    "charts-dashboards",
+    "image"
   ],
   "scripts": {
     "check": "bash deploy.sh check",

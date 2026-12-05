@@ -31,6 +31,7 @@ spec:
         - '.spec.template.spec.containers[] | select(.name == "credential-verification-service") | .env[]? | select(.name == "CREDENTIALVERIFICATION_NATS_URL")'
         # Remove only the complete, unchanged injected block during comparison.
         # Changed, missing, duplicated or valueFrom entries remain visible.
+        # STORAGE_URL is declared by the chart; keep it on both sides of the diff.
         - >-
           [
             {
@@ -76,10 +77,6 @@ spec:
             {
               "name": "CREDENTIALVERIFICATION_STORAGE_TOPIC",
               "value": "storage.service.store"
-            },
-            {
-              "name": "CREDENTIALVERIFICATION_STORAGE_URL",
-              "value": "http://storage-service.ocm-wstack.svc.cluster.local:8080"
             }
           ]
           as $expected

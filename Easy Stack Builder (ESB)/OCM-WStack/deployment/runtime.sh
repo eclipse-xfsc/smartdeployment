@@ -122,7 +122,7 @@ runtime_install() {
     jq '.mongoUri' "$WORKDIR/runtime-secrets.json" | mongo_ports >"$WORKDIR/mongo-ports.json"
     jq --slurpfile runtime "$WORKDIR/runtime-config.json" --slurpfile gateway "$WORKDIR/gateway-service.json" \
         --slurpfile dns "$WORKDIR/runtime-dns-egress.json" --slurpfile ports "$WORKDIR/runtime-ports.json" --slurpfile mongo "$WORKDIR/mongo-ports.json" --arg hash "$hash" '
-        {host:.tenantHost,image:.runtimeImage,secretChecksum:$hash,dnsFallbackEgress:$dns[0],
+        {host:.tenantHost,image:.runtimeImage,imagePullSecrets:(if .runtimeImagePullSecret=="" then [] else [{name:.runtimeImagePullSecret}] end),secretChecksum:$hash,dnsFallbackEgress:$dns[0],
          hostAliases:[{ip:$gateway[0].spec.clusterIP,hostnames:[.tenantHost]}],gatewayPorts:$ports[0],
          listenerSetName:(.tenantRelease+"-xfsc-tenant-gateway"),
          storage:{orceSize:.orceStorageSize,mongoSize:.mongoStorageSize,class:.actualStorageClass},
@@ -166,7 +166,10 @@ dashboard_admins() {
 dashboard_install() {
     phase dashboard-access
     if [[ $(config_value '.publicDashboards') != true ]]; then
-        run_capture "$WORKDIR/dashboard-releases.json" 30 helm list -n infrastructure -a --filter '^esb-dashboard-routes$' -o json
+        # Helm 4 removed -a/--all. Explicit live statuses work on Helm 3 and 4
+        # and avoid trying to uninstall a retained, already-uninstalled history.
+        run_capture "$WORKDIR/dashboard-releases.json" 30 helm list -n infrastructure \
+            --deployed --failed --pending --uninstalling --filter '^esb-dashboard-routes$' -o json
         if jq -e 'length>0' "$WORKDIR/dashboard-releases.json" >/dev/null; then
             run "$((TIMEOUT_SECONDS+30))" helm uninstall esb-dashboard-routes -n infrastructure --timeout "${TIMEOUT_SECONDS}s"
         fi

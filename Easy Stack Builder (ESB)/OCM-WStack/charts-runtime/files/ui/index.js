@@ -2,12 +2,35 @@ import {
   createApp,
   h,
   reactive,
+  nextTick,
   onMounted,
   onUnmounted
 } from '/orce/vendor/vue.js';
+import {createRealtimeConnection, createRefreshQueue} from './realtime.mjs';
+import {invalidField, validateValidity} from './form-validation.mjs';
 
 const locales = {
   "en": {
+    "credentialRemovedElsewhere": "This credential was removed from the wallet in another session.",
+    "renewCredential": "Renew credential",
+    "renewHelp": "Request a new signed validity period from this issuer. The replacement offer must be accepted before renewal is complete.",
+    "refreshValidFrom": "New validity start",
+    "refreshValidUntil": "New validity end",
+    "REFRESH_VALIDITY_NOT_EXTENDED": "The new expiry must be later than the current expiry.",
+    "REFRESH_ISSUER_NOT_LOCAL": "Ask the original issuer to renew this credential.",
+    "REFRESH_REVOKED": "A revoked credential cannot be renewed.",
+    "REFRESH_STATUS_NOT_ACTIVE": "Only a credential with a confirmed active native status can be renewed.",
+    "INVALID_CLAIMS": "Enter the credential claims as a JSON object.",
+    "REFRESH_FORMAT_UNSUPPORTED": "This credential format does not support renewal here.",
+    "targetDid": "Target DID",
+    "validFrom": "Valid from",
+    "validUntil": "Valid until",
+    "validityHelp": "Dates use your local time zone. The issuer signs the selected target and validity window.",
+    "skipContent": "Skip to content",
+    "INVALID_TARGET_DID": "Enter a valid DID, for example did:web:example.org.",
+    "INVALID_VALIDITY_PERIOD": "Invalid validity period",
+    "TARGET_DID_MISMATCH": "The subject ID must match the target DID.",
+    "ISSUANCE_OPTIONS_UNSUPPORTED": "This issuer has not enabled target and validity options.",
     "copyInvitation": "Copy invitation URL",
     "inspectOperation": "Inspect operation",
     "app": "OCM W-Stack",
@@ -26,6 +49,7 @@ const locales = {
     "loading": "Loading…",
     "empty": "No records found.",
     "error": "The request could not be completed.",
+    "errorDetails": "Error details",
     "forbidden": "You do not have permission for this action.",
     "search": "Search",
     "type": "Type",
@@ -60,6 +84,7 @@ const locales = {
     "overall": "Overall result",
     "checkedAt": "Checked at",
     "total": "Total matching credentials",
+    "totalBeforeStatus": "Search results across all statuses",
     "next": "Next page",
     "back": "First page",
     "updated": "Last refreshed",
@@ -106,6 +131,11 @@ const locales = {
     "time": "Time",
     "outcome": "Outcome",
     "requestId": "Request ID",
+    "operationId": "Operation ID",
+    "offerId": "Offer ID",
+    "offerReady": "Offer ready for acceptance",
+    "offerAccepted": "Accepted",
+    "offerRejected": "Rejected",
     "degraded": "Live updates are unavailable. The current view refreshes through the service APIs.",
     "connection": "Connection",
     "connected": "Connected",
@@ -137,7 +167,7 @@ const locales = {
     "download": "Download",
     "replacement": "Receive replacement",
     "revocationLimit": "Only the issuing authority can revoke a credential. This credential has no revocation entry managed by this OCM context.",
-    "graphHelp": "Related credentials are joined by their declared issuer and holder identities. Open a DID link to inspect its document.",
+    "graphHelp": "Credential links follow explicit references. Issuer and holder links show declared identities; open a DID link to inspect its document.",
     "graphUnverified": "These links describe credential declarations. They do not establish a verified chain of trust.",
     "identity": "Identity",
     "verificationSession": "Verification requested in this session; see the cryptographic and status results above.",
@@ -235,6 +265,10 @@ const locales = {
     "offers": "Credential offers",
     "lifecycleChecks": "Credential lifecycle checks",
     "confirmed": "Storage confirmed",
+    "LIFECYCLE_READ_PERMISSION_REQUIRED": "Storage is confirmed. Viewing additional lifecycle details requires read permission.",
+    "lifecycle_readback": "Waiting for additional lifecycle checks.",
+    "asynchronous_retrieval": "Waiting for native Storage confirmation.",
+    "storage_readback": "Waiting for Storage readback.",
     "not_yet_confirmed": "Storage not yet confirmed",
     "offer_acceptance": "An issuance offer was created. The recipient must accept it before a stored credential can be checked.",
     "asynchronous_retrieval": "Retrieval is asynchronous. Refresh Local credentials after acceptance to inspect the stored credential.",
@@ -245,6 +279,8 @@ const locales = {
     "permissionGroup_credentials": "Credentials",
     "permissionGroup_relationships": "Relationships",
     "permissionGroup_roles": "Access management",
+    "permissionGroup_admin": "Administration",
+    "permissionGroup_clearing": "Clearing Center",
     "permissionGroup_audit": "Audit",
     "permissionGroup_system": "System",
     "permission_credentials.read": "Read credentials",
@@ -272,11 +308,13 @@ const locales = {
     "ACCEPTED_STORAGE_UNCONFIRMED": "Retrieval accepted the credential, but Storage persistence could not be confirmed. Do not accept the offer again.",
     "ACCEPTED_CREDENTIAL_RESPONSE_INVALID": "Retrieval accepted the offer without returning a usable credential. Storage persistence is unconfirmed; do not accept again.",
     "notDeclared": "Not declared",
+    "not_applicable": "No status entry declared",
     "not_separately_reported": "Not separately reported by the native service",
-    "nativeVerdict": "This is the native Signer verdict. It does not return separate cryptographic and status results.",
+    "nativeVerdict": "The Signer verdict is combined with a fresh native Status check and the declared validity dates. A separate cryptographic result is not supplied by the Signer.",
     "nativeVerificationFailure": "The native service could not complete verification. This is not a valid or invalid verdict.",
     "statusHelp": "Status not checked means the native Status service has not confirmed this credential’s lifecycle state. It does not mean active or revoked. The reason appears beside each unchecked record.",
     "nativeRevokeConfirmed": "Revocation confirmed by the native Status service. The local copy is retained.",
+    "relationshipAcceptedUnconfirmed": "The native service accepted the invitation, but its connection record could not be confirmed. Do not accept it again. Ask a reader to check Relationships.",
     "requestedBy": "Requested by",
     "password": "Password",
     "changePassword": "Change password",
@@ -289,7 +327,6 @@ const locales = {
     "CSRF_INVALID": "Reload this page and try again.",
     "LOGIN_RATE_LIMITED": "Too many sign-in attempts. Try again later.",
     "NATIVE_REFRESH_CONTRACT_UNVERIFIED": "The native credential refresh interface has not been verified.",
-    "INVALID_VALIDITY_PERIOD": "Invalid validity period",
     "not_yet_valid": "Not yet valid",
     "suspended": "Suspended",
     "credential": "Credential",
@@ -316,9 +353,42 @@ const locales = {
     "CLEARING_HTTP_REJECTED": "The provider rejected the request.",
     "CLEARING_CONNECTION_FAILED": "The provider could not be reached.",
     "CLEARING_TIMEOUT": "The provider did not respond within the request timeout.",
-    "requestCredential": "Request credential"
+    "requestCredential": "Request credential",
+    "directActions": "Actions by ID",
+    "directActionsHelp": "Use a known identifier to perform your assigned actions. Browsing records requires a separate read permission.",
+    "directUserHelp": "Leave User ID empty to create a user. For an update, enter the existing ID and username and all profile values; empty profile fields will be cleared.",
+    "directRoleHelp": "Leave Role ID empty to create a role. Updates replace its name, description and permission selection.",
+    "directUserId": "User ID",
+    "directRoleId": "Role ID",
+    "directRoleIds": "Assigned role IDs (comma-separated; empty removes all roles)",
+    "directUpdateUser": "Update user",
+    "directUpdateRole": "Update role",
+    "directAssignRoles": "Set assigned roles",
+    "directResult": "Action result",
+    "noAccess": "No actions assigned",
+    "noAccessHelp": "Your account has no available action. Ask your administrator to assign the permissions needed for your work."
   },
   "de": {
+    "credentialRemovedElsewhere": "Dieser Nachweis wurde in einer anderen Sitzung aus der Wallet entfernt.",
+    "renewCredential": "Nachweis erneuern",
+    "renewHelp": "Fordern Sie einen neu signierten Gültigkeitszeitraum bei diesem Aussteller an. Das neue Angebot muss angenommen werden, um die Erneuerung abzuschließen.",
+    "refreshValidFrom": "Neuer Gültigkeitsbeginn",
+    "refreshValidUntil": "Neues Gültigkeitsende",
+    "REFRESH_VALIDITY_NOT_EXTENDED": "Das neue Ablaufdatum muss nach dem bisherigen liegen.",
+    "REFRESH_ISSUER_NOT_LOCAL": "Bitten Sie den ursprünglichen Aussteller um Erneuerung.",
+    "REFRESH_REVOKED": "Ein widerrufener Nachweis kann nicht erneuert werden.",
+    "REFRESH_STATUS_NOT_ACTIVE": "Nur ein Nachweis mit bestätigtem aktivem Status kann erneuert werden.",
+    "INVALID_CLAIMS": "Geben Sie die Nachweisangaben als JSON-Objekt ein.",
+    "REFRESH_FORMAT_UNSUPPORTED": "Dieses Nachweisformat kann hier nicht erneuert werden.",
+    "targetDid": "Ziel-DID",
+    "validFrom": "Gültig ab",
+    "validUntil": "Gültig bis",
+    "validityHelp": "Die Datumsangaben verwenden Ihre lokale Zeitzone. Der Aussteller signiert das gewählte Ziel und den Gültigkeitszeitraum.",
+    "skipContent": "Zum Inhalt springen",
+    "INVALID_TARGET_DID": "Geben Sie eine gültige DID ein, zum Beispiel did:web:example.org.",
+    "INVALID_VALIDITY_PERIOD": "Ungültiger Gültigkeitszeitraum",
+    "TARGET_DID_MISMATCH": "Die Subjekt-ID muss mit der Ziel-DID übereinstimmen.",
+    "ISSUANCE_OPTIONS_UNSUPPORTED": "Dieser Aussteller unterstützt keine Ziel- und Gültigkeitsoptionen.",
     "copyInvitation": "Einladungs-URL kopieren",
     "inspectOperation": "Vorgang prüfen",
     "app": "OCM W-Stack",
@@ -337,6 +407,7 @@ const locales = {
     "loading": "Wird geladen…",
     "empty": "Keine Einträge gefunden.",
     "error": "Die Anfrage konnte nicht abgeschlossen werden.",
+    "errorDetails": "Fehlerdetails",
     "forbidden": "Sie haben keine Berechtigung für diese Aktion.",
     "search": "Suchen",
     "type": "Typ",
@@ -371,6 +442,7 @@ const locales = {
     "overall": "Gesamtergebnis",
     "checkedAt": "Geprüft am",
     "total": "Passende Nachweise insgesamt",
+    "totalBeforeStatus": "Suchergebnisse über alle Status hinweg",
     "next": "Nächste Seite",
     "back": "Erste Seite",
     "updated": "Zuletzt aktualisiert",
@@ -417,6 +489,11 @@ const locales = {
     "time": "Zeit",
     "outcome": "Ergebnis",
     "requestId": "Anfrage-ID",
+    "operationId": "Vorgangs-ID",
+    "offerId": "Angebots-ID",
+    "offerReady": "Angebot zur Annahme bereit",
+    "offerAccepted": "Angenommen",
+    "offerRejected": "Abgelehnt",
     "degraded": "Live-Aktualisierungen sind nicht verfügbar. Die Ansicht wird über die Dienst-APIs aktualisiert.",
     "connection": "Verbindung",
     "connected": "Verbunden",
@@ -448,7 +525,7 @@ const locales = {
     "download": "Herunterladen",
     "replacement": "Ersatz empfangen",
     "revocationLimit": "Nur die ausstellende Stelle kann einen Nachweis widerrufen. Dieser Nachweis hat keinen von diesem OCM-Bereich verwalteten Widerrufseintrag.",
-    "graphHelp": "Verwandte Nachweise werden anhand ihrer angegebenen Aussteller- und Inhaberidentitäten verknüpft. Öffnen Sie einen DID-Link, um das Dokument zu prüfen.",
+    "graphHelp": "Verknüpfungen zwischen Nachweisen folgen expliziten Referenzen. Aussteller- und Inhaberlinks zeigen angegebene Identitäten. Öffnen Sie einen DID-Link, um das Dokument zu prüfen.",
     "graphUnverified": "Diese Verknüpfungen zeigen Angaben aus Nachweisen und bestätigen keine geprüfte Vertrauenskette.",
     "identity": "Identität",
     "verificationSession": "Prüfung in dieser Sitzung angefordert; kryptografisches Ergebnis und Status stehen oben.",
@@ -546,6 +623,10 @@ const locales = {
     "offers": "Nachweisangebote",
     "lifecycleChecks": "Prüfung des Nachweislebenszyklus",
     "confirmed": "Speicherung bestätigt",
+    "LIFECYCLE_READ_PERMISSION_REQUIRED": "Die Speicherung ist bestätigt. Für weitere Lebenszyklusdetails ist eine Leseberechtigung erforderlich.",
+    "lifecycle_readback": "Weitere Lebenszyklusprüfungen stehen aus.",
+    "asynchronous_retrieval": "Bestätigung des nativen Speicherdienstes steht aus.",
+    "storage_readback": "Erneutes Lesen aus dem Speicher steht aus.",
     "not_yet_confirmed": "Speicherung noch nicht bestätigt",
     "offer_acceptance": "Ein Ausstellungsangebot wurde erstellt. Nach Annahme kann der gespeicherte Nachweis geprüft werden.",
     "asynchronous_retrieval": "Der Abruf erfolgt asynchron. Aktualisieren Sie nach Annahme die lokalen Nachweise.",
@@ -556,6 +637,8 @@ const locales = {
     "permissionGroup_credentials": "Nachweise",
     "permissionGroup_relationships": "Beziehungen",
     "permissionGroup_roles": "Zugriffsverwaltung",
+    "permissionGroup_admin": "Administration",
+    "permissionGroup_clearing": "Clearing Center",
     "permissionGroup_audit": "Audit",
     "permissionGroup_system": "System",
     "permission_credentials.read": "Nachweise lesen",
@@ -580,11 +663,13 @@ const locales = {
     "ACCEPTED_STORAGE_UNCONFIRMED": "Retrieval hat den Nachweis angenommen, aber die Speicherung konnte nicht bestätigt werden. Nehmen Sie das Angebot nicht erneut an.",
     "ACCEPTED_CREDENTIAL_RESPONSE_INVALID": "Retrieval hat das Angebot ohne verwendbaren Nachweis angenommen. Die Speicherung ist unbestätigt; nicht erneut annehmen.",
     "notDeclared": "Nicht angegeben",
+    "not_applicable": "Kein Statuseintrag angegeben",
     "not_separately_reported": "Vom nativen Dienst nicht separat gemeldet",
-    "nativeVerdict": "Dies ist das Ergebnis des nativen Signer-Dienstes. Kryptografie und Status werden nicht separat gemeldet.",
+    "nativeVerdict": "Das Signer-Ergebnis wird mit einer aktuellen nativen Statusprüfung und den angegebenen Gültigkeitsdaten kombiniert. Ein separates Kryptografie-Ergebnis liefert der Signer nicht.",
     "nativeVerificationFailure": "Der native Dienst konnte die Prüfung nicht abschließen. Dies ist kein Gültigkeitsurteil.",
     "statusHelp": "Status nicht geprüft bedeutet, dass der native Status-Dienst den Lebenszyklusstatus nicht bestätigt hat. Der Grund steht beim Eintrag.",
     "nativeRevokeConfirmed": "Widerruf vom nativen Status-Dienst bestätigt. Die lokale Kopie bleibt erhalten.",
+    "relationshipAcceptedUnconfirmed": "Der native Dienst hat die Einladung angenommen, aber der Verbindungseintrag konnte nicht bestätigt werden. Nicht erneut annehmen. Lassen Sie Beziehungen durch eine leseberechtigte Person prüfen.",
     "requestedBy": "Angefordert von",
     "JSON_CONTENT_TYPE_REQUIRED": "Verwenden Sie application/json für diese Anfrage.",
     "REQUEST_BODY_UNAVAILABLE": "Der Anfrageinhalt konnte nicht gelesen werden.",
@@ -600,7 +685,6 @@ const locales = {
     "CSRF_INVALID": "Laden Sie die Seite neu und versuchen Sie es erneut.",
     "LOGIN_RATE_LIMITED": "Zu viele Anmeldeversuche. Versuchen Sie es später erneut.",
     "NATIVE_REFRESH_CONTRACT_UNVERIFIED": "Die native Schnittstelle zur Nachweiserneuerung wurde noch nicht geprüft.",
-    "INVALID_VALIDITY_PERIOD": "Ungültiger Gültigkeitszeitraum",
     "not_yet_valid": "Noch nicht gültig",
     "suspended": "Ausgesetzt",
     "credential": "Nachweis",
@@ -627,9 +711,42 @@ const locales = {
     "CLEARING_HTTP_REJECTED": "Der Anbieter hat die Anfrage abgelehnt.",
     "CLEARING_CONNECTION_FAILED": "Der Anbieter ist nicht erreichbar.",
     "CLEARING_TIMEOUT": "Der Anbieter hat nicht rechtzeitig geantwortet.",
-    "requestCredential": "Nachweis anfordern"
+    "requestCredential": "Nachweis anfordern",
+    "directActions": "Aktionen nach ID",
+    "directActionsHelp": "Führen Sie Ihre zugewiesenen Aktionen mit einer bekannten Kennung aus. Zum Durchsuchen der Datensätze ist eine separate Leseberechtigung erforderlich.",
+    "directUserHelp": "Lassen Sie die Benutzer-ID für einen neuen Benutzer leer. Geben Sie beim Aktualisieren die bestehende ID, den Benutzernamen und alle Profilwerte ein; leere Profilfelder werden gelöscht.",
+    "directRoleHelp": "Lassen Sie die Rollen-ID für eine neue Rolle leer. Aktualisierungen ersetzen Name, Beschreibung und Berechtigungen.",
+    "directUserId": "Benutzer-ID",
+    "directRoleId": "Rollen-ID",
+    "directRoleIds": "Zugewiesene Rollen-IDs (kommagetrennt; leer entfernt alle Rollen)",
+    "directUpdateUser": "Benutzer aktualisieren",
+    "directUpdateRole": "Rolle aktualisieren",
+    "directAssignRoles": "Rollen zuweisen",
+    "directResult": "Aktionsergebnis",
+    "noAccess": "Keine Aktionen zugewiesen",
+    "noAccessHelp": "Für Ihr Konto ist keine Aktion verfügbar. Bitten Sie Ihre Administration um die erforderlichen Berechtigungen."
   },
   "fr": {
+    "credentialRemovedElsewhere": "Ce justificatif a été retiré du portefeuille dans une autre session.",
+    "renewCredential": "Renouveler l’attestation",
+    "renewHelp": "Demandez une nouvelle période signée à cet émetteur. La nouvelle offre doit être acceptée pour terminer le renouvellement.",
+    "refreshValidFrom": "Nouveau début de validité",
+    "refreshValidUntil": "Nouvelle fin de validité",
+    "REFRESH_VALIDITY_NOT_EXTENDED": "La nouvelle expiration doit être postérieure à l’expiration actuelle.",
+    "REFRESH_ISSUER_NOT_LOCAL": "Demandez le renouvellement à l’émetteur d’origine.",
+    "REFRESH_REVOKED": "Une attestation révoquée ne peut pas être renouvelée.",
+    "REFRESH_STATUS_NOT_ACTIVE": "Seule une attestation dont le statut actif est confirmé peut être renouvelée.",
+    "INVALID_CLAIMS": "Saisissez les attributs du justificatif sous forme d’objet JSON.",
+    "REFRESH_FORMAT_UNSUPPORTED": "Ce format ne permet pas le renouvellement ici.",
+    "targetDid": "DID destinataire",
+    "validFrom": "Valide à partir du",
+    "validUntil": "Valide jusqu’au",
+    "validityHelp": "Les dates utilisent votre fuseau horaire local. L’émetteur signe le destinataire et la période choisis.",
+    "skipContent": "Aller au contenu",
+    "INVALID_TARGET_DID": "Saisissez un DID valide, par exemple did:web:example.org.",
+    "INVALID_VALIDITY_PERIOD": "Période de validité incorrecte",
+    "TARGET_DID_MISMATCH": "L’identifiant du sujet doit correspondre au DID destinataire.",
+    "ISSUANCE_OPTIONS_UNSUPPORTED": "Cet émetteur ne prend pas en charge les options de destinataire et de validité.",
     "copyInvitation": "Copier le lien d’invitation",
     "inspectOperation": "Vérifier l’opération",
     "app": "OCM W-Stack",
@@ -648,6 +765,7 @@ const locales = {
     "loading": "Chargement…",
     "empty": "Aucun enregistrement trouvé.",
     "error": "La requête n’a pas pu être exécutée.",
+    "errorDetails": "Détails de l’erreur",
     "forbidden": "Vous n’avez pas l’autorisation d’effectuer cette action.",
     "search": "Rechercher",
     "type": "Type",
@@ -682,6 +800,7 @@ const locales = {
     "overall": "Résultat global",
     "checkedAt": "Vérifié le",
     "total": "Total des justificatifs correspondants",
+    "totalBeforeStatus": "Résultats de recherche pour tous les statuts",
     "next": "Page suivante",
     "back": "Première page",
     "updated": "Dernière actualisation",
@@ -728,6 +847,11 @@ const locales = {
     "time": "Heure",
     "outcome": "Résultat",
     "requestId": "Identifiant de requête",
+    "operationId": "Identifiant d’opération",
+    "offerId": "Identifiant d’offre",
+    "offerReady": "Offre prête à être acceptée",
+    "offerAccepted": "Acceptée",
+    "offerRejected": "Refusée",
     "degraded": "Les mises à jour en direct sont indisponibles. La vue est actualisée via les API des services.",
     "connection": "Connexion",
     "connected": "Connecté",
@@ -759,7 +883,7 @@ const locales = {
     "download": "Télécharger",
     "replacement": "Recevoir un remplacement",
     "revocationLimit": "Seule l’autorité émettrice peut révoquer un justificatif. Ce justificatif ne possède aucune entrée de révocation gérée par ce portefeuille.",
-    "graphHelp": "Les justificatifs sont reliés par leurs identités déclarées d’émetteur et de titulaire. Ouvrez un lien DID pour consulter son document.",
+    "graphHelp": "Les liens entre justificatifs suivent des références explicites. Les liens d’émetteur et de titulaire indiquent les identités déclarées. Ouvrez un lien DID pour consulter son document.",
     "graphUnverified": "Ces liens décrivent les déclarations des justificatifs. Ils ne prouvent pas une chaîne de confiance vérifiée.",
     "identity": "Identité",
     "verificationSession": "Vérification demandée pendant cette session ; consultez les résultats cryptographiques et le statut ci-dessus.",
@@ -857,6 +981,10 @@ const locales = {
     "offers": "Offres de justificatifs",
     "lifecycleChecks": "Vérification du cycle de vie",
     "confirmed": "Stockage confirmé",
+    "LIFECYCLE_READ_PERMISSION_REQUIRED": "Le stockage est confirmé. Les détails supplémentaires du cycle de vie nécessitent une autorisation de lecture.",
+    "lifecycle_readback": "Vérifications supplémentaires du cycle de vie en attente.",
+    "asynchronous_retrieval": "Confirmation du service de stockage natif en attente.",
+    "storage_readback": "Relecture depuis le stockage en attente.",
     "not_yet_confirmed": "Stockage non encore confirmé",
     "offer_acceptance": "Une offre a été créée. Le destinataire doit l’accepter avant la vérification du justificatif stocké.",
     "asynchronous_retrieval": "La réception est asynchrone. Actualisez les justificatifs locaux après acceptation.",
@@ -867,6 +995,8 @@ const locales = {
     "permissionGroup_credentials": "Justificatifs",
     "permissionGroup_relationships": "Relations",
     "permissionGroup_roles": "Gestion des accès",
+    "permissionGroup_admin": "Administration",
+    "permissionGroup_clearing": "Centre de clearing",
     "permissionGroup_audit": "Audit",
     "permissionGroup_system": "Système",
     "permission_credentials.read": "Lire les justificatifs",
@@ -891,11 +1021,13 @@ const locales = {
     "ACCEPTED_STORAGE_UNCONFIRMED": "Retrieval a accepté le justificatif, mais son stockage n’a pas été confirmé. N’acceptez pas à nouveau l’offre.",
     "ACCEPTED_CREDENTIAL_RESPONSE_INVALID": "Retrieval a accepté l’offre sans renvoyer de justificatif utilisable. Le stockage reste non confirmé ; ne l’acceptez pas à nouveau.",
     "notDeclared": "Non déclaré",
+    "not_applicable": "Aucune entrée de statut déclarée",
     "not_separately_reported": "Non rapporté séparément par le service natif",
-    "nativeVerdict": "Résultat du service Signer natif. La cryptographie et le statut ne sont pas rapportés séparément.",
+    "nativeVerdict": "Le résultat Signer est combiné à une nouvelle vérification du statut natif et aux dates de validité déclarées. Signer ne fournit pas de résultat cryptographique séparé.",
     "nativeVerificationFailure": "Le service natif n’a pas pu terminer la vérification. Ce résultat ne détermine pas la validité.",
     "statusHelp": "Statut non vérifié signifie que le service Status natif n’a pas confirmé l’état du cycle de vie. La raison apparaît à côté de chaque entrée.",
     "nativeRevokeConfirmed": "Révocation confirmée par le service Status natif. La copie locale est conservée.",
+    "relationshipAcceptedUnconfirmed": "Le service natif a accepté l’invitation, mais sa connexion n’a pas pu être confirmée. Ne l’acceptez pas à nouveau. Demandez à une personne autorisée de vérifier les relations.",
     "requestedBy": "Demandé par",
     "JSON_CONTENT_TYPE_REQUIRED": "Utilisez application/json pour cette requête.",
     "REQUEST_BODY_UNAVAILABLE": "Le contenu de la requête est indisponible.",
@@ -911,7 +1043,6 @@ const locales = {
     "CSRF_INVALID": "Rechargez la page et réessayez.",
     "LOGIN_RATE_LIMITED": "Trop de tentatives de connexion. Réessayez plus tard.",
     "NATIVE_REFRESH_CONTRACT_UNVERIFIED": "L’interface native de renouvellement reste à vérifier.",
-    "INVALID_VALIDITY_PERIOD": "Période de validité incorrecte",
     "not_yet_valid": "Pas encore valide",
     "suspended": "Suspendu",
     "credential": "Justificatif",
@@ -938,7 +1069,20 @@ const locales = {
     "CLEARING_HTTP_REJECTED": "Le fournisseur a refusé la demande.",
     "CLEARING_CONNECTION_FAILED": "Le fournisseur est inaccessible.",
     "CLEARING_TIMEOUT": "Le fournisseur n’a pas répondu dans le délai prévu.",
-    "requestCredential": "Demander un justificatif"
+    "requestCredential": "Demander un justificatif",
+    "directActions": "Actions par identifiant",
+    "directActionsHelp": "Utilisez un identifiant connu pour effectuer les actions qui vous sont attribuées. La consultation des enregistrements nécessite une autorisation de lecture distincte.",
+    "directUserHelp": "Laissez l’identifiant vide pour créer un utilisateur. Pour une modification, indiquez l’identifiant existant, le nom d’utilisateur et toutes les valeurs du profil ; les champs vides seront effacés.",
+    "directRoleHelp": "Laissez l’identifiant du rôle vide pour créer un rôle. Les modifications remplacent son nom, sa description et ses autorisations.",
+    "directUserId": "Identifiant utilisateur",
+    "directRoleId": "Identifiant du rôle",
+    "directRoleIds": "Identifiants des rôles attribués (séparés par des virgules ; vide retire tous les rôles)",
+    "directUpdateUser": "Modifier l’utilisateur",
+    "directUpdateRole": "Modifier le rôle",
+    "directAssignRoles": "Attribuer les rôles",
+    "directResult": "Résultat de l’action",
+    "noAccess": "Aucune action attribuée",
+    "noAccessHelp": "Aucune action n’est disponible pour votre compte. Demandez à votre administrateur les autorisations nécessaires."
   }
 };
 
@@ -946,11 +1090,12 @@ const auth = (() => {
   let csrf;
   const base = '/orce/ui-api/v1/auth';
 
-  async function request(path, body) {
+  async function request(path, body, signal) {
     const response = await fetch(base + path, {
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',
+      signal,
       headers: {
         'content-type': 'application/json',
         ...headers()
@@ -966,9 +1111,9 @@ const auth = (() => {
     return result.data;
   }
 
-  async function setup() {
+  async function setup(signal) {
     try {
-      csrf = (await request('/csrf')).csrfToken;
+      csrf = (await request('/csrf', undefined, signal)).csrfToken;
       return true;
     } catch (error) {
       if (error.status === 401) return false;
@@ -1034,6 +1179,8 @@ const ProvenanceGraph = {
       s,
       t,
       date,
+      openGraphNode,
+      can,
       pre
     } = props.controller;
     return () => {
@@ -1069,7 +1216,7 @@ const ProvenanceGraph = {
           orient: 'auto-start-reverse'
         }, h('path', {
           d: 'M 0 0 L 10 5 L 0 10 z',
-          fill: '#64748b'
+          fill: '#475569'
         }))),
         ...g.edges.map(e => {
           const a = positions.get(e.from),
@@ -1078,7 +1225,7 @@ const ProvenanceGraph = {
           return h('path', {
             d: `M ${a.x+(left?350:0)} ${a.y+32} C 395 ${a.y+32}, 395 ${b.y+32}, ${b.x+(left?0:350)} ${b.y+32}`,
             fill: 'none',
-            stroke: '#94a3b8',
+            stroke: '#64748b',
             'stroke-width': 2,
             'marker-end': 'url(#arrow)'
           }, [h('title', t(e.role))]);
@@ -1101,18 +1248,20 @@ const ProvenanceGraph = {
           }, n.label.length > 44 ? n.label.slice(0, 41) + '…' : n.label), h('text', {
             x: 12,
             y: 47,
-            fill: '#64748b',
+            fill: '#475569',
             'font-size': 11
           }, n.kind === 'credential' ? date(n.issuedAt) : t('identity')), h('title', n
             .label)]);
         })
       ])]), h('ul', {
         class: 'identity-links'
-      }, entities.filter(n => n.url).map(n => h('li', h('a', {
-        href: n.url,
-        target: '_blank',
-        rel: 'noopener noreferrer'
-      }, n.label)))), h('p', {
+      }, g.nodes.map(n => h('li', [
+        n.kind === 'credential' ? h('a', {href: n.url, onClick: e => {e.preventDefault(); openGraphNode(n);}}, n.label) :
+          n.url ? h('a', {href: n.url, target: '_blank', rel: 'noopener noreferrer'}, n.label) : h('span', n.label),
+        n.resolution ? h('span', ' · ' + t(n.resolution) + (n.resolvedAt ? ' · ' + date(n.resolvedAt) : '')) : null,
+        n.role === 'verifier' ? h('span', ' · ' + t('verifier') + ' · ' + date(n.checkedAt)) : null,
+        n.connection && can('relationships.read') ? h('a', {href: n.connection.url, onClick: e => {e.preventDefault(); openGraphNode(n);}}, ' · ' + t('relationships')) : null
+      ]))), h('p', {
         class: 'muted'
       }, t('graphUnverified')), g.native?.result ? h('details', [h('summary', t(
         'nativeChainComposition')), pre(g.native.result)]) : null, g.cycles?.length ? h('p', t(
@@ -1178,7 +1327,7 @@ const RelationshipsView = {
             () => mutate('/relationships/' + encodeURIComponent(x.did), 'DELETE'),
             'danger')] : [])])]))), s.result?.invitation ? h('div', {
           class: 'card'
-        }, [h('pre', s.result.invitation), button('copyInvitation', () => act(() => navigator
+        }, [h('pre', s.result.invitation), pre({state: s.result.state, requestId: s.result.requestId}), button('copyInvitation', () => act(() => navigator
           .clipboard.writeText(s.result.invitation)))]) : s.result ? pre(s.result) : null
       ];
     };
@@ -1300,14 +1449,27 @@ const IssueCredentialView = {
             .claims[k] = v)), !Object.keys(type?.fields || {}).length ? area('claims', s
             .advancedClaims, v => s.advancedClaims = v) : null, type?.schema ? h('details', [h(
             'summary', t('schema')), pre(type.schema)]) : null,
+          input('targetDid', s.targetDid, v => s.targetDid = v),
+          input('validFrom', s.validFrom, v => s.validFrom = v, 'datetime-local'),
+          input('validUntil', s.validUntil, v => s.validUntil = v, 'datetime-local'),
+          h('p', {class: 'muted'}, t('validityHelp')),
+          type && !type.issuanceOptionsSupported ? h('p', {role: 'status'}, t('ISSUANCE_OPTIONS_UNSUPPORTED')) : null,
           button('review', () => act(async () => {
-            const claims = Object.keys(type?.fields || {}).length ? s.claims : JSON.parse(s
-              .advancedClaims);
+            let claims;
+            try { claims = Object.keys(type?.fields || {}).length ? s.claims : JSON.parse(s.advancedClaims); }
+            catch { throw invalidField('INVALID_CLAIMS', 'a-claims'); }
+            if (!/^did:[a-z0-9]+:(?:[A-Za-z0-9._:-]|%[0-9a-fA-F]{2})+$/.test(s.targetDid) ||
+                s.targetDid.length > 2048 || s.targetDid.endsWith(':')) throw invalidField('INVALID_TARGET_DID', 'f-targetDid');
+            const from = Date.parse(s.validFrom), until = Date.parse(s.validUntil);
+            validateValidity(from, until, 'f-validFrom', 'f-validUntil');
+            if (!claims || typeof claims !== 'object' || Array.isArray(claims)) throw invalidField('INVALID_CLAIMS', 'a-claims');
+            if (claims.id !== undefined && claims.id !== s.targetDid) throw invalidField('TARGET_DID_MISMATCH', 'f-targetDid');
             await mutate(ocmPath('/issuance'), 'POST', {
               credentialConfigurationId: s.type,
-              claims
+              claims, targetDid: s.targetDid,
+              validFrom: new Date(from).toISOString(), validUntil: new Date(until).toISOString()
             });
-          }), 'primary', s.busy || !type || type.available === false)
+          }), 'primary', s.busy || !type || type.available === false || !type.issuanceOptionsSupported)
         ]),
         lifecycleResults(), s.result ? h('div', {
           class: 'card'
@@ -1353,6 +1515,8 @@ const ReceiveCredentialsView = {
       lifecycleResults,
       table,
       pill,
+      can,
+      change,
       pre
     } = props.controller;
     return () => {
@@ -1365,7 +1529,7 @@ const ReceiveCredentialsView = {
           }, [button('import', () => mutate(ocmPath('/offers/import'), 'POST', {
             offer: s.offer,
             source: 'paste'
-          }), 'primary'), button('clearing', () => change('clearing'))]), input('txCode', s.txCode,
+          }), 'primary', s.busy || !s.offer.trim()), can('clearing.request') ? button('clearing', () => change('clearing')) : null]), input('txCode', s.txCode,
             v => s.txCode = v, 'password'), null
         ]),
         h('details', {
@@ -1381,9 +1545,11 @@ const ReceiveCredentialsView = {
             credential
           });
         })]),
-        lifecycleResults(), s.result?.upstreamRequestId ? h('div', {
+        lifecycleResults(), s.result && (s.result.requestId || s.result.upstreamRequestId) ? h('div', {
           class: 'banner'
-        }, [h('strong', t('requestId') + ': ' + s.result.upstreamRequestId), s.result.accepted ===
+        }, [s.result.upstreamRequestId ? h('p', t('offerId') + ': ' + s.result.upstreamRequestId) : null,
+          s.result.requestId ? h('p', t('operationId') + ': ' + s.result.requestId) : null,
+          s.result.accepted ===
           true ? h('p', t(s.result.storageConfirmation === 'confirmed' ? 'acceptedStored' :
             'acceptedAwaitingStorage')) : null, s.result.code ? h('p', t(s.result.code)) : null, s
           .result.storageError ? h('p', s.result.storageError) : null
@@ -1392,15 +1558,15 @@ const ReceiveCredentialsView = {
           'tr', {
             key: o.requestId
           }, [h('td', o.issuer || t('unknown')), h('td', o.credentialConfigurationIds?.join(', ')),
-            h('td', pill(o.state)), h('td', {
+            h('td', pill(({received: 'offerReady', accepted: 'offerAccepted', rejected: 'offerRejected'})[o.state] || o.state)), h('td', {
               class: 'actions'
             }, [button('accept', () => mutate(ocmPath('/offers/' + encodeURIComponent(o
               .requestId) + '/accept'), 'POST', {
               ...(s.txCode ? {
                 txCode: s.txCode
               } : {}),
-            }), 'primary'), button('reject', () => mutate(ocmPath('/offers/' +
-              encodeURIComponent(o.requestId) + '/reject')))])
+            }), 'primary', s.busy || ['accepted', 'rejected'].includes(o.state)), button('reject', () => mutate(ocmPath('/offers/' +
+              encodeURIComponent(o.requestId) + '/reject')), '', s.busy || ['accepted', 'rejected'].includes(o.state))])
           ])))
       ];
     };
@@ -1434,7 +1600,7 @@ const CredentialsView = {
         s.counts && s.loaded ? h('div', {
           class: 'stats'
         }, [
-          ['total', s.counts.total],
+          ['totalBeforeStatus', s.counts.total],
           ['active', s.counts.active],
           ['expired', s.counts.expired],
           ['revoked', s.counts.revoked],
@@ -1570,6 +1736,11 @@ const App = {
       vp: '',
       rawCredential: '',
       advancedClaims: '{}',
+      targetDid: '',
+      validFrom: '',
+      validUntil: '',
+      refreshValidFrom: '',
+      refreshValidUntil: '',
       navOpen: false,
       provider: "",
       connections: null,
@@ -1584,6 +1755,7 @@ const App = {
       userDraft: null,
       effective: [],
       connectionTest: null,
+      direct: {credentialId: '', peerDid: '', invitation: '', label: '', userId: '', username: '', email: '', firstName: '', lastName: '', enabled: true, temporaryPassword: '', roleIds: '', roleId: '', roleName: '', roleDescription: '', permissions: []},
       passwordEditing: false
     });
     let socket, timer, refreshTimer, generation = 0,
@@ -1603,7 +1775,12 @@ const App = {
       ['permissions', 'roles.read'],
       ['audit', 'audit.read'],
       ['health', 'system.health.read'],
+      ['directActions', null],
     ];
+    const canOpenTab = ([view, permission]) => view === 'directActions' ?
+      ((!can('credentials.read') && (can('credentials.verify') || can('credentials.revoke') || can('credentials.issue'))) ||
+       (!can('relationships.read') && can('relationships.write')) ||
+       (!can('roles.read') && can('admin.users'))) : can(permission);
     async function api(path, method = 'GET', body) {
       const mutation = !['GET'].includes(method) && !path.endsWith('/verify') && path !=
         '/credential-chains/resolve';
@@ -1658,7 +1835,9 @@ const App = {
           ].includes(out.error?.code)) keys.delete(fingerprint);
         const e = Error(out.error?.code || 'ERROR');
         e.requestId = out.requestId;
+        e.operationId = out.error?.operationId;
         Object.assign(e, {
+          httpStatus: r.status,
           upstream: out.error?.upstream,
           upstreamStatus: out.error?.upstreamStatus,
           reason: out.error?.reason
@@ -1669,6 +1848,7 @@ const App = {
       return out.data;
     }
     async function act(fn) {
+      const dialogFocus = s.detail ? document.activeElement : null;
       s.busy = true;
       s.error = null;
       s.notice = '';
@@ -1677,7 +1857,9 @@ const App = {
       } catch (e) {
         if (e.name !== 'AbortError') s.error = {
           code: e.message,
+          fields: e.fields,
           requestId: e.requestId,
+          operationId: e.operationId,
           upstream: e.upstream,
           upstreamStatus: e.upstreamStatus,
           reason: e.reason,
@@ -1685,6 +1867,17 @@ const App = {
         };
       } finally {
         s.busy = false;
+        await nextTick();
+        const invalid = s.error?.fields?.map(id => document.getElementById(id))
+          .find(el => el && el.getClientRects().length && !el.closest('[inert]'));
+        if (invalid) invalid.focus();
+        // Disabling the triggering button moves focus to the document body in
+        // Chromium. Keep keyboard users inside the still-open dialog afterward.
+        if (s.detail && dialogFocus && document.activeElement === document.body) {
+          const target = dialogFocus.isConnected && !dialogFocus.disabled ? dialogFocus :
+            document.querySelector('.dialog button:not(:disabled)');
+          target?.focus();
+        }
       }
     }
     async function load(silent = false) {
@@ -1692,7 +1885,8 @@ const App = {
       const view = s.view;
       try {
         let d;
-        if (view === 'credentials') d = await api(ocmPath('/credentials?') + new URLSearchParams({
+        if (view === 'directActions' || view === 'noAccess') d = {items: []};
+        else if (view === 'credentials') d = await api(ocmPath('/credentials?') + new URLSearchParams({
           q: s.query,
           pageSize: String(s.pageSize),
           sort: s.sort,
@@ -1744,6 +1938,7 @@ const App = {
         s.error = {
           code: e.message,
           requestId: e.requestId,
+          operationId: e.operationId,
           upstream: e.upstream,
           upstreamStatus: e.upstreamStatus,
           reason: e.reason,
@@ -1754,6 +1949,7 @@ const App = {
     const ocmPath = path => path;
     async function change(view) {
       s.view = view;
+      document.title = t(view) + ' · ' + t('app');
       s.loaded = false;
       s.updated = null;
       s.items = [];
@@ -1767,11 +1963,23 @@ const App = {
       s.cursor = null;
       s.notice = '';
       await act(() => load());
+      await nextTick();
+      document.getElementById('view-title')?.focus();
+    }
+    async function openGraphNode(node) {
+      if (node.kind === 'credential') { await detail(node.credentialId); return; }
+      if (node.connection) {
+        await change('relationships');
+        await act(async () => s.result = await api('/relationships/' + encodeURIComponent(node.connection.did)));
+      }
     }
     async function mutate(path, method = 'POST', body = {}, confirmKey = 'confirm') {
       if (!confirm(t(confirmKey))) return;
       await act(async () => {
+        s.result = null;
         s.result = await api(path, method, body);
+        if (path === '/relationships/accept' && s.result?.relationshipConfirmation === 'confirmed')
+          s.direct.peerDid = s.result.peer;
         if (method === 'DELETE' && s.detail) close();
         s.notice = ['unknown', 'dispatching'].includes(s.result?.state) ? t('outcomeUnknown') : path
           .includes('/offers/') && path.endsWith('/accept') ? t(s.result?.storageConfirmation ===
@@ -1785,16 +1993,19 @@ const App = {
           };
           s.detail.revocationConfirmed = true;
         }
+        if (path === '/relationships/accept' && s.result?.relationshipConfirmation === 'unconfirmed')
+          s.notice = t('relationshipAcceptedUnconfirmed');
         await load(true);
       });
     }
 
-    function button(label, fn, cls = '', disabled = s.busy) {
+    function button(label, fn, cls = '', disabled = s.busy, attributes = {}) {
       return h('button', {
         type: 'button',
         class: cls,
         disabled,
-        onClick: fn
+        onClick: fn,
+        ...attributes
       }, t(label));
     }
 
@@ -1806,7 +2017,11 @@ const App = {
         id: ident,
         type,
         value,
-        onInput: e => update(e.target.value)
+        'aria-invalid': s.error?.fields?.includes(ident) ? 'true' : undefined,
+        'aria-describedby': s.error?.fields?.includes(ident) ? 'action-error' : undefined,
+        autocomplete: {username: 'username', password: 'current-password',
+          currentPassword: 'current-password', newPassword: 'new-password'}[label],
+        onInput: e => { if (s.error?.fields?.includes(ident)) s.error = null; update(e.target.value); }
       })]);
     }
 
@@ -1816,17 +2031,20 @@ const App = {
       }, t(label)), h('textarea', {
         id: 'a-' + label,
         value,
-        onInput: e => update(e.target.value)
+        'aria-invalid': s.error?.fields?.includes('a-' + label) ? 'true' : undefined,
+        'aria-describedby': s.error?.fields?.includes('a-' + label) ? 'action-error' : undefined,
+        onInput: e => { if (s.error?.fields?.includes('a-' + label)) s.error = null; update(e.target.value); }
       })]);
     }
-    const pre = x => h('pre', JSON.stringify(x, null, 2));
+    const pre = x => h('pre', {tabindex: 0}, JSON.stringify(x, null, 2));
     const pill = x => h('span', {
       class: 'pill'
     }, t(x || 'unknown'));
 
     function table(head, rows) {
       return h('div', {
-        class: 'table-wrap'
+        class: 'table-wrap',
+        tabindex: 0
       }, [h('table', [h('thead', h('tr', head.map(x => h('th', {
         scope: 'col'
       }, t(x))))), h('tbody', rows)]), s.loaded && !rows.length ? h('p', {
@@ -1847,14 +2065,35 @@ const App = {
           s.graphError = e.message;
         }
       });
-      queueMicrotask(() => document.querySelector('.dialog button')?.focus());
+      await nextTick();
+      document.querySelector('.dialog button')?.focus();
     }
 
     function close() {
       s.detail = null;
       s.verification = null;
       s.raw = false;
-      lastFocus?.focus();
+      void nextTick(() => {
+        const target = lastFocus?.isConnected && lastFocus.getClientRects().length ? lastFocus :
+          document.getElementById('view-title');
+        target?.focus();
+      });
+    }
+
+    function errorBanner() {
+      return s.error ? h('div', {
+            id: 'action-error',
+            class: 'banner error',
+            role: 'alert'
+          }, [h('strong', s.error.code === 'PERMISSION_DENIED' ? t('forbidden') : s.error.code ===
+              'LAST_ROLE_MANAGER' ? t('lastManager') : t('error')), h('p', t(s.error.code)), s
+            .error.httpStatus ? h('p', 'HTTP ' + s.error.httpStatus) : null, s.error.upstream ? h(
+              'p', s.error.upstream + ' · HTTP ' + (s.error.upstreamStatus || '—') + (s.error
+                .reason ? ' · ' + t(s.error.reason) : '')) : null, s.error.requestId ? h('small',
+              t('requestId') + ': ' + s.error.requestId) : null,
+            s.error.operationId ? h('p', [h('small',
+              t('operationId') + ': ' + s.error.operationId)]) : null
+          ]) : null;
     }
 
     function dialog() {
@@ -1865,8 +2104,8 @@ const App = {
         onKeydown: e => {
           if (e.key === 'Escape') close();
           if (e.key === 'Tab') {
-            const els = [...e.currentTarget.querySelectorAll('button,input,textarea,select,a[href]')]
-              .filter(x => !x.disabled);
+            const els = [...e.currentTarget.querySelectorAll('button,input:not([type="hidden"]),textarea,select,a[href],summary,[tabindex]')]
+              .filter(x => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length);
             if (!els.length) return;
             if (e.shiftKey && document.activeElement === els[0]) {
               e.preventDefault();
@@ -1888,6 +2127,9 @@ const App = {
         }, [h('h2', {
           id: 'detail-title'
         }, d.types.join(', ') || d.id), button('close', close)]),
+        errorBanner(),
+        h('p', {role: 'status'}, [t('status') + ': ', pill(d.status?.state),
+          d.status?.reason ? ' (' + t(d.status.reason) + ')' : null]),
         h('div', {
           class: 'grid'
         }, ['issuer', 'holder', 'verifier'].map((k, i) => h('div', {
@@ -1896,7 +2138,7 @@ const App = {
           .subject.id || t('notDeclared')) : (s.verification?.service || s.graph
           ?.verifications?.[0]?.service || t('noVerification')))]))), h('p', {
           class: 'muted'
-        }, t('declarations')), !s.verification ? h('p', t('noVerification')) : null,
+        }, t('declarations')), !s.verification && !s.graph?.verifications?.length ? h('p', t('noVerification')) : null,
         h('div', {
           class: 'actions'
         }, [can('credentials.verify') && d.capabilities?.verify !== false ? button('verify', () =>
@@ -1912,10 +2154,25 @@ const App = {
             }), 'primary') : null, can('credentials.revoke') && d.capabilities?.revoke && !d
           .revocationConfirmed ? button('revoke', () => mutate(ocmPath('/credentials/' +
             encodeURIComponent(d.id) + '/revoke'), 'POST', {}, 'confirmRevoke'), 'danger') : null,
-          can('credentials.delete') && d.capabilities?.delete !== false ? button('delete', () =>
+          can('credentials.delete') && can('credentials.revoke') && d.capabilities?.delete !== false ? button('delete', () =>
             mutate(ocmPath('/credentials/' + encodeURIComponent(d.id)), 'DELETE', {},
               'confirmDelete'), 'danger') : null
         ]),
+        can('credentials.issue') && d.subject?.id ? h('details', {class: 'card'}, [
+          h('summary', t('renewCredential')), h('p', t('renewHelp')),
+          input('refreshValidFrom', s.refreshValidFrom, v => s.refreshValidFrom = v, 'datetime-local'),
+          input('refreshValidUntil', s.refreshValidUntil, v => s.refreshValidUntil = v, 'datetime-local'),
+          button('renewCredential', () => act(async () => {
+            const from = Date.parse(s.refreshValidFrom), until = Date.parse(s.refreshValidUntil);
+            validateValidity(from, until, 'f-refreshValidFrom', 'f-refreshValidUntil');
+            if (until <= Date.parse(d.expiresAt)) throw invalidField('REFRESH_VALIDITY_NOT_EXTENDED', 'f-refreshValidUntil');
+            if (!confirm(t('confirm'))) return;
+            const result = await api('/credentials/' + encodeURIComponent(d.id) + '/refresh', 'POST', {
+              targetDid: d.subject.id, validFrom: new Date(from).toISOString(), validUntil: new Date(until).toISOString()
+            });
+            await change('issue'); s.result = result;
+          }))
+        ]) : null,
         d.revocationConfirmed ? h('p', {
           class: 'banner',
           role: 'status'
@@ -2127,6 +2384,99 @@ const App = {
       ];
     }
 
+    function directActions() {
+      const q = s.direct;
+      const missing = value => s.busy || !value.trim();
+      const credentialPath = () => '/credentials/' + encodeURIComponent(q.credentialId.trim());
+      const relationPath = () => '/relationships/' + encodeURIComponent(q.peerDid.trim());
+      const userBody = () => ({username: q.username, email: q.email, firstName: q.firstName,
+        lastName: q.lastName, enabled: q.enabled,
+        ...(q.temporaryPassword ? {temporaryPassword: q.temporaryPassword} : {})});
+      const roleBody = () => ({name: q.roleName, description: q.roleDescription, permissions: [...q.permissions]});
+      const runUser = async (path, method, body, confirmKey = 'confirm') => {
+        try { await mutate(path, method, body, confirmKey); }
+        finally { q.temporaryPassword = ''; }
+      };
+      const card = (title, children) => h('section', {class: 'card'}, [h('h3', t(title)), ...children]);
+      const rows = [h('p', {class: 'muted'}, t('directActionsHelp'))];
+      if (!can('credentials.read') && (can('credentials.verify') || can('credentials.revoke'))) {
+        rows.push(card('credentials', [input('credentialId', q.credentialId, v => q.credentialId = v),
+          h('div', {class: 'actions'}, [
+            can('credentials.verify') ? button('verify', () => act(async () => {
+              s.result = await api(credentialPath() + '/verify', 'POST');
+            }), 'primary', missing(q.credentialId)) : null,
+            can('credentials.revoke') ? button('revoke', () => mutate(credentialPath() + '/revoke', 'POST', {},
+              'confirmRevoke'), 'danger', missing(q.credentialId)) : null,
+            can('credentials.delete') && can('credentials.revoke') ? button('delete', () => mutate(credentialPath(),
+              'DELETE', {}, 'confirmDelete'), 'danger', missing(q.credentialId)) : null
+          ])]));
+      }
+      if (!can('credentials.read') && can('credentials.issue')) {
+        rows.push(card('renewCredential', [h('p', t('renewHelp')),
+          input('credentialId', q.credentialId, v => q.credentialId = v),
+          input('targetDid', s.targetDid, v => s.targetDid = v),
+          input('refreshValidFrom', s.refreshValidFrom, v => s.refreshValidFrom = v, 'datetime-local'),
+          input('refreshValidUntil', s.refreshValidUntil, v => s.refreshValidUntil = v, 'datetime-local'),
+          h('p', {class: 'muted'}, t('validityHelp')),
+          button('renewCredential', () => act(async () => {
+            if (!/^did:[a-z0-9]+:(?:[A-Za-z0-9._:-]|%[0-9a-fA-F]{2})+$/.test(s.targetDid) ||
+                s.targetDid.length > 2048 || s.targetDid.endsWith(':')) throw invalidField('INVALID_TARGET_DID', 'f-targetDid');
+            const from = Date.parse(s.refreshValidFrom), until = Date.parse(s.refreshValidUntil);
+            validateValidity(from, until, 'f-refreshValidFrom', 'f-refreshValidUntil');
+            if (!confirm(t('confirm'))) return;
+            const result = await api(credentialPath() + '/refresh', 'POST', {
+              targetDid: s.targetDid, validFrom: new Date(from).toISOString(), validUntil: new Date(until).toISOString()
+            });
+            await change('issue'); s.result = result;
+          }), 'primary', missing(q.credentialId))]));
+      }
+      if (!can('relationships.read') && can('relationships.write')) {
+        rows.push(card('relationships', [button('createInvitation', () => mutate('/relationships/invitations'), 'primary'),
+          area('invitation', q.invitation, v => q.invitation = v),
+          button('acceptInvitation', () => mutate('/relationships/accept', 'POST', {invitation: q.invitation}), '', missing(q.invitation)),
+          input('did', q.peerDid, v => q.peerDid = v), input('label', q.label, v => q.label = v),
+          h('div', {class: 'actions'}, [
+            button('save', () => mutate(relationPath(), 'PATCH', {label: q.label}), '', missing(q.peerDid)),
+            ...['block', 'unblock'].map(action => button(action, () => mutate(relationPath() + '/' + action), '', missing(q.peerDid))),
+            button('remove', () => mutate(relationPath(), 'DELETE'), 'danger', missing(q.peerDid))
+          ])]));
+      }
+      if (!can('roles.read') && can('admin.users')) {
+        rows.push(card('assignments', [h('p', t('directUserHelp')),
+          input('directUserId', q.userId, v => q.userId = v), input('username', q.username, v => q.username = v),
+          ...['email','firstName','lastName'].map(key => input(key, q[key], v => q[key] = v)),
+          h('label', [h('input', {type: 'checkbox', checked: q.enabled, onChange: e => q.enabled = e.target.checked}), t('enabled')]),
+          input('temporaryPassword', q.temporaryPassword, v => q.temporaryPassword = v, 'password'),
+          h('p', {class: 'muted'}, t('temporaryPasswordHelp')),
+          h('div', {class: 'actions'}, [
+            button('createUser', () => runUser('/users', 'POST', userBody()), 'primary', s.busy || !q.username || !q.temporaryPassword),
+            button('directUpdateUser', () => runUser('/users/' + encodeURIComponent(q.userId.trim()), 'PATCH', userBody()), '', missing(q.userId) || !q.username),
+            button('deleteUser', () => runUser('/users/' + encodeURIComponent(q.userId.trim()), 'DELETE', {}, 'confirmDeleteUser'), 'danger', missing(q.userId))
+          ]), input('directRoleIds', q.roleIds, v => q.roleIds = v),
+          button('directAssignRoles', () => mutate('/role-assignments/' + encodeURIComponent(q.userId.trim()), 'PUT',
+            {roleIds: q.roleIds.split(',').map(v => v.trim()).filter(Boolean)}), '', missing(q.userId))]));
+        const permissions = Object.keys(locales.en).filter(k => k.startsWith('permission_')).map(k => k.slice(11));
+        rows.push(card('roles', [h('p', t('directRoleHelp')),
+          input('directRoleId', q.roleId, v => q.roleId = v), input('name', q.roleName, v => q.roleName = v),
+          h('p', {class: 'muted'}, t('roleNameHelp')),
+          input('description', q.roleDescription, v => q.roleDescription = v),
+          h('fieldset', [h('legend', t('permissions')), ...permissions.map(permission => h('label', {class: 'permission-option'}, [
+            h('input', {type: 'checkbox', checked: q.permissions.includes(permission), onChange: e => {
+              q.permissions = e.target.checked ? [...q.permissions, permission] : q.permissions.filter(p => p !== permission);
+            }}), t('permission_' + permission)]))]),
+          h('div', {class: 'actions'}, [
+            button('createRole', () => mutate('/roles', 'POST', roleBody()), 'primary', missing(q.roleName)),
+            button('directUpdateRole', () => mutate('/roles/' + encodeURIComponent(q.roleId.trim()), 'PATCH', roleBody()), '', missing(q.roleId) || !q.roleName),
+            button('deleteRole', () => mutate('/roles/' + encodeURIComponent(q.roleId.trim()), 'DELETE', {}, 'confirmDeleteRole'), 'danger', missing(q.roleId))
+          ])]));
+      }
+      if (s.result) rows.push(card('directResult', [s.result.overall === 'valid' ? h('h4', t('verifiedSuccessfully')) : null,
+        s.result.overall && s.result.overall !== 'valid' ? h('h4', t('overall') + ': ' + t(s.result.overall)) : null,
+        pre(s.result), s.result.invitation ? button('copyInvitation', () => act(() =>
+          navigator.clipboard.writeText(s.result.invitation))) : null]));
+      return rows;
+    }
+
     function issue() {
       return [h(IssueCredentialView, {
         controller
@@ -2166,7 +2516,7 @@ const App = {
           class: 'stat-card'
         }, [h('span', t('eventMode')), h('strong', {
           class: 'small-value'
-        }, d.nats?.mode || '—')])]), table(['service', 'status', 'lastSuccess', 'error'], (d
+        }, d.nats?.mode || '—')])]), table(['service', 'status', 'lastSuccess', 'errorDetails'], (d
         .upstreams || []).map(x => h('tr', [h('td', x.name), h('td', pill(x.lastErrorCode ?
         'unavailable' : x.lastSuccessAt ? 'available' : 'unknown')), h('td', date(x
         .lastSuccessAt)), h('td', [x.lastErrorCode || '—', x.lastReason ? h('small', {
@@ -2216,7 +2566,7 @@ const App = {
         s.roleEditing ? h('section', {
           class: 'card editor-card'
         }, [h('h3', t(s.role ? 'editRole' : 'createRole')), s.role ? h('p', [t('name') + ': ', h('code',
-          s.roleName)]) : input('name', s.roleName, v => s.roleName = v), input('description', s
+          s.roleName)]) : input('name', s.roleName, v => s.roleName = v), h('p', {class: 'muted'}, t('roleNameHelp')), input('description', s
           .roleDescription, v => s.roleDescription = v), permissionGroups(s.permissions, v => s
           .permissions = v), h('div', {
           class: 'actions'
@@ -2364,41 +2714,57 @@ const App = {
         class: 'card',
         role: 'status'
       }, [h('h3', t('lifecycleChecks')), h('p', t(r.persistence)), r.stage ? h('p', t(r.stage)) : null,
-        r.code ? h('p', r.code) : null, table(['action', 'status', 'reason'], (r.options || []).map(x =>
+        r.code ? h('p', t(r.code)) : null, table(['action', 'status', 'reason'], (r.options || []).map(x =>
           h('tr', [h('td', t(x.action)), h('td', t(x.available ? 'available' : 'unavailable')), h(
             'td', x.reason || '—')]))), h('p', {
           class: 'muted'
-        }, t('lifecycleScope')), r.credentialId ? button('checkAgain', () => act(async () => {
+        }, t('lifecycleScope')), can('credentials.read') ? (r.credentialId ? button('checkAgain', () => act(async () => {
           s.result = {
             ...s.result,
             lifecycle: await api(ocmPath('/credentials/' + encodeURIComponent(r.credentialId) +
               '/lifecycle'))
           };
-        })) : button('credentials', () => change('credentials'))
+        })) : button('credentials', () => change('credentials'))) : null
       ]);
     }
+    async function refreshVisible() {
+      const current = s.detail?.id;
+      let detailError;
+      const refreshDetail = async () => {
+        if (!current) return;
+        try {
+          const value = await api('/credentials/' + encodeURIComponent(current));
+          if (s.detail?.id !== current) return;
+          if (value.status?.state !== s.detail.status?.state || value.status?.reason !== s.detail.status?.reason) s.verification = null;
+          s.detail = value;
+        } catch (e) {
+          if (s.detail?.id !== current) return;
+          s.verification = null;
+          if (e.httpStatus === 404) { close(); s.notice = t('credentialRemovedElsewhere'); return; }
+          s.detail.status = {state: 'not_checked', reason: e.message};
+          detailError = {code: e.message, requestId: e.requestId, upstream: e.upstream, httpStatus: e.httpStatus};
+        }
+      };
+      await Promise.all([load(true), refreshDetail()]);
+      if (detailError) s.error = detailError;
+    }
+    const refreshQueue = createRefreshQueue({refresh: refreshVisible, isBusy: () => s.busy});
     async function connect() {
       if (!s.me) return;
-      socket?.disconnect();
-      socket = window.io('/orce', {
-        path: '/orce/socket.io',
-        auth: {
-          csrfToken: auth.csrfToken(),
-          pathName: '/orce/',
-          clientId: crypto.randomUUID()
-        },
-        transports: ['websocket'],
-        reconnection: false
+      socket ??= createRealtimeConnection({
+        io: window.io,
+        clientId: crypto.randomUUID(),
+        authenticate: async signal => await auth.setup(signal) ? auth.csrfToken() : null,
+        onState: connected => s.connected = connected,
+        onAuthRequired: () => { s.me = null; location.assign('/orce/'); },
+        onHint: () => refreshQueue.request()
       });
-      socket.on('connect', () => s.connected = true);
-      socket.on('disconnect', () => s.connected = false);
-      socket.on('connect_error', () => s.connected = false);
-      socket.on('ui:hint', () => {
-        if (!s.busy) load(true);
-      });
+      await socket.connect();
     }
     const controller = {
       act,
+      change,
+      openGraphNode,
       api,
       area,
       button,
@@ -2425,26 +2791,19 @@ const App = {
         const prefs = await api('/preferences');
         if (['en', 'de', 'fr'].includes(prefs.locale)) s.locale = prefs.locale;
         document.documentElement.lang = s.locale;
-        s.view = tabs.find(([v, p]) => can(p))?.[0] || 'health';
+        s.view = tabs.find(canOpenTab)?.[0] || 'noAccess';
         await connect().catch(() => {
           s.connected = false;
         });
-        let polling = false;
-        timer = setInterval(async () => {
-          if (!polling && !document.hidden && !s.busy && !s.detail && !['roles',
-              'assignments', 'permissions', 'registry'
+        timer = setInterval(() => {
+          if (!document.hidden && !['roles',
+              'assignments', 'permissions', 'registry', 'directActions', 'noAccess'
             ].includes(s.view)) {
-            polling = true;
-            try {
-              await load(true);
-            } finally {
-              polling = false;
-            }
+            refreshQueue.request();
           }
         }, 10000);
         refreshTimer = setInterval(() => act(async () => {
           s.me = await api('/auth/me');
-          await connect();
         }), 60000);
         await load();
       }
@@ -2452,17 +2811,21 @@ const App = {
     onUnmounted(() => {
       abort.abort();
       socket?.disconnect();
+      refreshQueue.close();
       clearInterval(timer);
       clearInterval(refreshTimer);
     });
     return () => h('div', {
       class: 'app-frame'
     }, [
+      s.me ? h('a', {class: 'skip-link', href: '#view-title'}, t('skipContent')) : null,
       h('header', {
-        class: s.me ? '' : 'signed-out'
+        class: s.me ? '' : 'signed-out',
+        inert: s.detail ? true : undefined
       }, [h('div', {
         class: 'header-title'
-      }, [button('menu', () => s.navOpen = !s.navOpen, 'menu-button'), h('div', [h('h1', t(
+      }, [s.me ? button('menu', () => s.navOpen = !s.navOpen, 'menu-button', false,
+        {'aria-expanded': s.navOpen, 'aria-controls': 'main-navigation'}) : null, h('div', [h('h1', t(
         'app')), h('small', t('subtitle'))
       ])]), h('div', {
         class: 'actions'
@@ -2495,25 +2858,28 @@ const App = {
       ])]),
       (s.me?.passwordChangeRequired || s.passwordEditing) ? h('main', {
         class: 'welcome card'
-      }, [h('h2', t('changePassword')), s.error ? h('p', {
+      }, h('form', {onSubmit: e => { e.preventDefault(); if (!s.busy) void act(() => auth.changePassword(s.currentPassword, s.newPassword)); }},
+      [h('h2', t('changePassword')), s.error ? h('p', {
         role: 'alert'
       }, t(s.error.code)) : null, input('currentPassword', s.currentPassword, v => s
         .currentPassword = v, 'password'), input('newPassword', s.newPassword, v => s.newPassword =
-        v, 'password'), button('save', () => act(() => auth.changePassword(s.currentPassword, s
-        .newPassword)), 'primary')]) : !s.me ? h('main', {
+        v, 'password'), button('save', undefined, 'primary', s.busy, {type: 'submit'})])) : !s.me ? h('main', {
         class: 'welcome card'
-      }, [h('img', {
+      }, h('form', {onSubmit: e => { e.preventDefault(); if (!s.busy) void act(() => auth.login(s.loginUsername, s.loginPassword)); }},
+      [h('img', {
         src: '/orce/facis-logo.svg',
         alt: 'FACIS',
         class: 'login-logo'
       }), h('h2', t('welcome')), s.error ? h('p', {
         role: 'alert'
       }, t('error')) : null, input('username', s.loginUsername, v => s.loginUsername = v), input(
-        'password', s.loginPassword, v => s.loginPassword = v, 'password'), button('login', () =>
-        act(() => auth.login(s.loginUsername, s.loginPassword)), 'primary')]) : h('div', {
-        class: ['shell', s.navOpen ? 'nav-open' : '']
+        'password', s.loginPassword, v => s.loginPassword = v, 'password'), button('login', undefined,
+        'primary', s.busy, {type: 'submit'})])) : h('div', {
+        class: ['shell', s.navOpen ? 'nav-open' : ''],
+        inert: s.detail ? true : undefined
       }, [
         h('nav', {
+          id: 'main-navigation',
           'aria-label': t('app')
         }, [h('div', {
           class: 'brand'
@@ -2522,34 +2888,25 @@ const App = {
           alt: 'FACIS'
         }), h('span', 'Organizational Credential Manager')]), h('div', {
           class: 'nav-links'
-        }, tabs.filter(([v, p]) => can(p)).map(([v]) => button(v, () => {
+        }, tabs.filter(canOpenTab).map(([v]) => button(v, () => {
           s.navOpen = false;
           change(v);
-        }, s.view === v ? 'active' : ''))), h('div', {
+        }, s.view === v ? 'active' : '', s.busy, {'aria-current': s.view === v ? 'page' : undefined}))), h('div', {
           class: 'nav-footer'
         }, [h('span', s.me.username || s.me.subject), h('small', 'OCM W-Stack · 12.6.4')])]),
         h('main', [h('div', {
             class: 'toolbar'
-          }, [h('h2', t(s.view)), button('refresh', () => act(() => load()))]), !s.connected ? h(
+          }, [h('h2', {id: 'view-title', tabindex: -1}, t(s.view)), button('refresh', () => act(() => load()))]), !s.connected ? h(
             'p', {
               class: 'banner',
               role: 'status'
-            }, t('degraded')) : null, s.error ? h('div', {
-            class: 'banner error',
-            role: 'alert'
-          }, [h('strong', s.error.code === 'PERMISSION_DENIED' ? t('forbidden') : s.error.code ===
-              'LAST_ROLE_MANAGER' ? t('lastManager') : t('error')), h('p', t(s.error.code)), s
-            .error.httpStatus ? h('p', 'HTTP ' + s.error.httpStatus) : null, s.error.upstream ? h(
-              'p', s.error.upstream + ' · HTTP ' + (s.error.upstreamStatus || '—') + (s.error
-                .reason ? ' · ' + t(s.error.reason) : '')) : null, s.error.requestId ? h('small',
-              t('requestId') + ': ' + s.error.requestId) : null
-          ]) : null, s.notice ? h('p', {
+            }, t('degraded')) : null, !s.detail ? errorBanner() : null, s.notice ? h('p', {
             class: 'banner',
             role: 'status'
           }, s.notice) : null, s.busy ? h('p', {
             'aria-live': 'polite'
           }, t('loading')) : null,
-          ...(s.view === 'credentials' ? credentials() : s.view === 'registry' ? registry() : s
+          ...(s.view === 'directActions' ? directActions() : s.view === 'noAccess' ? [h('p', t('noAccessHelp'))] : s.view === 'credentials' ? credentials() : s.view === 'registry' ? registry() : s
             .view === 'clearing' ? clearing() : s.view === 'receive' ? receive() : s.view ===
             'issue' ? issue() : s.view === 'relationships' ? relationships() : s.view === 'roles' ?
             roles() : s.view === 'assignments' ? assignments() : s.view === 'permissions' ?

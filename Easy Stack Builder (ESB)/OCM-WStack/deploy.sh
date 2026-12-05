@@ -143,6 +143,9 @@ install_application_set() {
     if [[ $release == network ]]; then
         args+=(--set-string "profile=$(config_value '.profile')" --set-string "domain=$(config_value '.domain')" --set-string "email=$(config_value '.email')")
     fi
+    # These owned ApplicationSets also receive ESB reconciliation patches.
+    # Keep Helm 3 merge behavior on Helm 4 instead of forcing SSA ownership.
+    if [[ $(helm version --short) == v4.* ]]; then args+=(--server-side=false); fi
     helm_upgrade "$namespace" "$release" "${args[@]}"
 }
 
@@ -184,6 +187,7 @@ operation() {
     ensure_marker
     update_marker "$(jq '{validatedArgoRevision:.argoRevision,validatedChartCount:(.charts|length|tostring),argoManifestSha256}' "$WORKDIR/chart-report.json")"
     write_values
+    install_gateway_crds
     if [[ $ACTION == install-ui ]]; then
         jq -e '.data.bootstrapComplete=="true"' "$WORKDIR/marker.json" >/dev/null ||
             { fail OWNERSHIP 'Complete the native bootstrap before installing the UI.'; return 1; }

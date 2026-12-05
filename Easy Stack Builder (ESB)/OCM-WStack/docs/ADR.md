@@ -2,6 +2,8 @@
 
 # OCM-WStack: Architecture Decision Records
 
+> Historical baseline record. For the unreleased 4 December functional candidate, [REVIEW-DECISIONS.md](REVIEW-DECISIONS.md) supersedes conflicting implementation descriptions below, including image packaging, tests, native overrides and event handling. Historical agreement statuses are not new acceptance of those changes.
+
 Module: FACIS Easy Stack Builder (ESB), `OCM-WStack`. Context: ESB ICAM Change Request CR01.
 
 ## How to read this document

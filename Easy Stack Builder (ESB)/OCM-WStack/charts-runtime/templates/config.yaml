@@ -20,6 +20,10 @@ data:
 {{ .Files.Get "files/ui/index.html" | indent 4 }}
   index.js: |
 {{ .Files.Get "files/ui/index.js" | indent 4 }}
+  realtime.mjs: |
+{{ .Files.Get "files/ui/realtime.mjs" | indent 4 }}
+  form-validation.mjs: |
+{{ .Files.Get "files/ui/form-validation.mjs" | indent 4 }}
   index.css: |
 {{ .Files.Get "files/ui/index.css" | indent 4 }}
   facis-logo.svg: |

@@ -26,6 +26,47 @@ env:
   MODULE: "Easy Stack Builder (ESB)/OCM-WStack"
 
 jobs:
+  runtime-deployment-tests:
+    name: Runtime and deployment regression tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check runtime behavior and deployment recovery
+        run: |
+          node --test "$MODULE/test/deployment-log.test.js"
+          node --test "$MODULE/test/realtime.test.mjs"
+          node --test "$MODULE/test/form-validation.test.mjs"
+          node --test "$MODULE/test/credential-counts.test.js"
+          node --test "$MODULE/test/verification-lifecycle.test.js"
+          node --test "$MODULE/test/runtime-audit.test.js"
+          node --test "$MODULE/test/auth-audit.test.js"
+          node --test "$MODULE/test/accepted-storage.test.js"
+          node --test "$MODULE/test/receive-summary.test.js"
+          node --test "$MODULE/test/socket-audit.test.js"
+          node --test "$MODULE/test/permission-contract.test.js"
+          node --test "$MODULE/test/clearing-errors.test.js"
+          node --test "$MODULE/test/issuance-options.test.js"
+          node --test "$MODULE/test/provenance.test.js"
+          node --test "$MODULE/test/renewal.test.js"
+          node --test "$MODULE/test/http-recovery.test.js"
+          node --test "$MODULE/test/peer-status.test.js"
+          node --test "$MODULE/test/issuer-bootstrap.test.js"
+          node --test "$MODULE/test/relationships-native.test.js"
+          node --test "$MODULE/test/events-broadcast.test.js"
+          node --test "$MODULE/test/storage-read-sharing.test.js"
+          node --test "$MODULE/test/status-read-sharing.test.js"
+          node --test "$MODULE/test/verifier-diff.test.js"
+          bash "$MODULE/test/deployment-log.sh"
+          bash "$MODULE/test/helm-recovery.sh"
+          bash "$MODULE/test/gateway-crds.sh"
+          bash "$MODULE/test/native-image-overrides.sh"
+          bash "$MODULE/test/runtime-integrations.sh"
+          bash "$MODULE/test/reconciler-image-pull.sh"
+          bash "$MODULE/test/credential-refresh.sh"
+
   shellcheck:
     name: Shell scripts (shellcheck, errors only)
     runs-on: ubuntu-24.04
@@ -80,7 +121,8 @@ jobs:
       - name: Resolve every step of every suite
         run: |
           python -m pip install -r "$MODULE/test/bdd/requirements.txt"
-          for suite in core credential clearing refresh; do
+          python -m unittest discover -s "$MODULE/test/bdd" -p 'test_*.py'
+          for suite in core credential clearing refresh functional cross-ocm; do
             python "$MODULE/test/bdd/run.py" --suite "$suite" --check
           done
 

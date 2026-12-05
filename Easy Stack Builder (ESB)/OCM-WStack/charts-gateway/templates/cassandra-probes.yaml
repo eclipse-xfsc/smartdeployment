@@ -27,6 +27,13 @@ spec:
               spec:
                 containers:
                   - (name): cassandra
+                    # Cassandra 5.0.5 does not source cassandra-env.sh.d/xfsc.sh.
+                    # Bound heap + direct memory below the pinned 12Gi limit.
+                    env:
+                      - name: MAX_HEAP_SIZE
+                        value: 6G
+                      - name: MAX_DIRECT_MEMORY_SIZE
+                        value: 2G
                     startupProbe:
                       timeoutSeconds: 10
                     readinessProbe:

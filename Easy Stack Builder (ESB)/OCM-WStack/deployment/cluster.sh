@@ -139,6 +139,11 @@ cluster_preflight() {
         --slurpfile credentials "$CREDENTIALS" "$CONFIG" >"$WORKDIR/resolved.json"
     mv "$WORKDIR/resolved.json" "$CONFIG"
     update_config '.clusterUid=$uid' --arg uid "$(jq -er '.metadata.uid' "$WORKDIR/cluster.json")"
+    # DOKS owns Gateway API CRDs. Never replace its standard bundle with the
+    # experimental bundle shipped inside Envoy's chart.
+    get_optional "$WORKDIR/gateway-crd-protection.json" '' validatingadmissionpolicy doks-gateway-api-crd-protection
+    update_config '.gatewayApiManaged=($policy[0]!=null)' --slurpfile policy "$WORKDIR/gateway-crd-protection.json"
+    kube_json "$WORKDIR/installed-crds.json" get customresourcedefinitions -o json
     get_optional "$WORKDIR/marker.json" kube-system configmap "$MARKER"
     case "${ACTION:-}" in
         deploy|repair-ocm|repair-network|install-ui|teardown)
@@ -464,6 +469,7 @@ helm_upgrade() {
     [[ ${1:-} == upgrade && " $* " == *' --install '* ]] ||
         { fail HELM_COMMAND 'Expected helm upgrade --install.'; return 1; }
     local attempt state reason attempts=5 digest='' operation='' revision=0 status recovery started=$SECONDS
+    local completed_operation=''
     local journal=${ESB_HELM_JOURNAL:-false}
     local record
     record=$(mktemp "$WORKDIR/helm-record.XXXXXX")
@@ -495,7 +501,7 @@ helm_upgrade() {
             if [[ $journal == true ]] && jq -e '.state=="applying"' "$record" >/dev/null; then
                 while [[ $state == pending-* ]]; do
                     recovery=0
-                    helm_recover_recorded "$namespace" "$release" "$record" "$revision" || recovery=$?
+                    helm_recover_recorded "$namespace" "$release" "$record" "$revision" "$completed_operation" || recovery=$?
                     ((recovery==0 || recovery==2)) || return 1
                     ((SECONDS-started < TIMEOUT_SECONDS+240)) || { fail HELM_PENDING "Timed out observing $namespace/$release; its release record is retained."; return 1; }
                     ((recovery==0)) || sleep 5
@@ -524,6 +530,7 @@ helm_upgrade() {
             '{type:"helm-state",namespace:$namespace,release:$release,status:$status,attempt:$attempt}')"
         status=0
         run_capture "$WORKDIR/helm-output" "$((TIMEOUT_SECONDS+30))" helm "${args[@]}" || status=$?
+        completed_operation=$operation
         if ((status==0)); then
             # A failed read here must never repeat the completed Helm write.
             helm_state_read "$namespace" "$release" || return 1
@@ -669,7 +676,7 @@ HELM
 
 write_values() {
     json_program 'network_values($lock[0])' --slurpfile lock "$ROOT/upstream-lock.json" "$CONFIG" >"$WORKDIR/network-values.json"
-    json_program 'template_values($c[0])' --slurpfile c "$CONFIG" "$DEPLOYMENT/templates/native-overrides.json" >"$WORKDIR/native-overrides.json"
+    json_program 'template_values($c[0]) | native_image_values($c[0])' --slurpfile c "$CONFIG" "$DEPLOYMENT/templates/native-overrides.json" >"$WORKDIR/native-overrides.json"
     json_program 'native_values($lock[0];$overrides[0];$routing)' --slurpfile lock "$ROOT/upstream-lock.json" \
         --slurpfile overrides "$WORKDIR/native-overrides.json" --rawfile routing "$DEPLOYMENT/templates/routing-patch.yaml" \
         "$CONFIG" >"$WORKDIR/ocm-values.json"
@@ -678,7 +685,7 @@ write_values() {
     json_program 'template_values($c[0])' --slurpfile c "$CONFIG" "$DEPLOYMENT/templates/observability.json" >"$WORKDIR/observability-values.json"
     json_program 'network_overrides($lock[0])' --slurpfile lock "$ROOT/upstream-lock.json" "$CONFIG" >"$WORKDIR/network-overrides.json"
     jq -s '.[0]+.[1]' "$WORKDIR/network-overrides.json" "$WORKDIR/native-overrides.json" >"$WORKDIR/overrides.json"
-    json_program 'template_values($c[0]) | .services += $c[0].runtimeServices | del(.services.issuerBootstrap) |
+    json_program 'template_values($c[0]) | runtime_integration_values($c[0]) | .services += $c[0].runtimeServices | del(.services.issuerBootstrap) |
         .issuerBootstrapUrl=($c[0].runtimeServices.issuerBootstrap // .issuerBootstrapUrl) |
         .storageRegion=($c[0].storageRegion // "EU") | .storageCountry=($c[0].storageCountry // "DE")' \
         --slurpfile c "$CONFIG" "$DEPLOYMENT/templates/runtime-config.json" >"$WORKDIR/runtime-config.json"
@@ -780,7 +787,7 @@ network	04_network	INFRA/network
 core	05_core	INFRA/core
 ocm-wstack	06_ocm_wstack	OCM W-Stack
 SETS
-    jq '{externalTrafficPolicy,tenantHost,gatewayClusterIP:"192.0.2.1"}' "$CONFIG" >"$WORKDIR/gateway-values.json"
+    jq '{externalTrafficPolicy,tenantHost,nativeImageOverrides,gatewayClusterIP:"192.0.2.1"}' "$CONFIG" >"$WORKDIR/gateway-values.json"
     add_chart_job esb-ocm-gateway charts-gateway security "$ROOT" "$WORKDIR/gateway-values.json"
     jq '{tlsSecret:("esb-"+.tenantRelease+"-tls"),services:(if .publicDashboards then
         [{name:"argocd",namespace:"argocd",host:("argocd."+.domain),service:"argocd-server",port:80},
@@ -889,6 +896,11 @@ prepare_charts() {
             return 1
         fi
         validate_chart_manifests "$WORKDIR/render-$index" "$chart" "$release" "$namespace"
+        if [[ $chart == INFRA/network/envoy && $(config_value '.gatewayApiManaged') == true ]]; then
+            json_program 'gateway_crd_plan($live[0])' --slurpfile live "$WORKDIR/installed-crds.json" \
+                "$WORKDIR/manifests.json" >"$WORKDIR/gateway-crd-plan.json" ||
+                { fail GATEWAY_CRD_COMPATIBILITY 'Provider Gateway API CRDs are incompatible with the pinned Envoy release.'; return 1; }
+        fi
         digest=null
         [[ ! -f $location/Chart.lock ]] || digest=$(sha256sum "$location/Chart.lock" | cut -d ' ' -f 1)
         jq --slurpfile job "$WORKDIR/chart-job.json" --arg digest "$digest" \
@@ -915,6 +927,37 @@ prepare_charts() {
         '{status:"charts-validated",argoTrackingRevision:$revision,argoRevision:$revision,kubeVersion:$kubeVersion,
           charts:$charts[0],applicationCounts:$counts,argoRedisRegistry:"docker.io/library/redis",argoManifestSha256:$hash}' >"$WORKDIR/chart-report.json"
     emit "$(jq -cn --arg revision "$revision" --argjson count "$total" '{type:"chart-preflight-complete",argoRevision:$revision,chartCount:$count}')"
+}
+
+install_gateway_crds() {
+    [[ -f $WORKDIR/gateway-crd-plan.json ]] || return 0
+    local name index count
+    count=$(jq '.missing|length' "$WORKDIR/gateway-crd-plan.json")
+    for ((index=0; index<count; index++)); do
+        jq --argjson i "$index" '.missing[$i]' "$WORKDIR/gateway-crd-plan.json" >"$WORKDIR/gateway-crd.json"
+        name=$(jq -er '.metadata.name' "$WORKDIR/gateway-crd.json")
+        # Create, never apply: a concurrent owner cannot be overwritten.
+        get_optional "$WORKDIR/gateway-crd-current.json" '' crd "$name"
+        if jq -e '.==null' "$WORKDIR/gateway-crd-current.json" >/dev/null; then
+            run 120 kubectl create -f "$WORKDIR/gateway-crd.json"
+        fi
+        wait_resource_condition "crd/$name" Established 120
+    done
+    # An interrupted older deployment may have adopted the cluster's safe
+    # upgrade policy. Relinquish only our own Argo tracking, preserving the policy.
+    local kind
+    for kind in validatingadmissionpolicy validatingadmissionpolicybinding; do
+        name=safe-upgrades.gateway.networking.k8s.io
+        get_optional "$WORKDIR/gateway-policy.json" '' "$kind" "$name"
+        if jq -e '(.metadata.annotations["argocd.argoproj.io/tracking-id"] // "") | startswith("envoy:")' \
+            "$WORKDIR/gateway-policy.json" >/dev/null; then
+            jq '[{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+                 {op:"remove",path:"/metadata/annotations/argocd.argoproj.io~1tracking-id"}]' \
+                "$WORKDIR/gateway-policy.json" >"$WORKDIR/gateway-policy-patch.json"
+            run 30 kubectl patch "$kind" "$name" --type=json --patch-file "$WORKDIR/gateway-policy-patch.json"
+        fi
+    done
+    emit "$(jq -c '{type:"gateway-crds-ready",managed:true,created:(.missing|length),retained:(.retained|length)}' "$WORKDIR/gateway-crd-plan.json")"
 }
 
 rendered_documents() {

@@ -143,9 +143,22 @@ helm_record_write() {
 
 # Reopen only a pending revision produced by an ESB operation recorded before
 # its Helm write. Unknown operations and concurrent changes remain untouched.
+helm_recovery_delay() {
+    local created=$1 budget=$2 now=$3 recorded=$4 completed=${5:-}
+    # This token is local to helm_upgrade and is set only after run_capture has
+    # waited for that exact Helm process. A prior invocation cannot supply it.
+    if [[ $completed =~ ^[a-f0-9]{32}$ && $completed == "$recorded" ]]; then
+        printf '0\n'
+    else
+        local remaining=$((created+budget+30-now))
+        printf '%s\n' "$((remaining>0 ? remaining : 0))"
+    fi
+}
+
 helm_recover_recorded() {
     local namespace=$1 release=$2 record=$3 revision=$4
-    local operation name backup directory created now budget
+    local operation name backup directory created now budget remaining
+    local completed_operation=${5:-}
     operation=$(jq -r '.operation // empty' "$record")
     jq -e --arg operation "$operation" --argjson revision "$revision" --slurpfile state "$WORKDIR/helm-state.json" '
         .state=="applying" and .revision+1==$revision and
@@ -157,10 +170,11 @@ helm_recover_recorded() {
     now=$(date +%s)
     budget=$(jq -r --argjson fallback "$TIMEOUT_SECONDS" '(.timeoutSeconds // $fallback)' "$record")
     [[ $budget =~ ^[0-9]+$ && $budget -le 7200 ]] || return 1
-    # A process from a previous run can outlive an API interruption. Wait for
-    # the entire configured Helm budget plus termination grace before recovery.
-    if ((now < created+budget+30)); then
-        emit "$(jq -cn --arg release "$release" --argjson remaining "$((created+budget+30-now))" \
+    # A process from a previous run can outlive an API interruption. The full
+    # budget remains required unless this invocation has reaped that operation.
+    remaining=$(helm_recovery_delay "$created" "$budget" "$now" "$operation" "$completed_operation")
+    if ((remaining>0)); then
+        emit "$(jq -cn --arg release "$release" --argjson remaining "$remaining" \
             '{type:"helm-recovery-wait",release:$release,remainingSeconds:$remaining}')"
         return 2
     fi

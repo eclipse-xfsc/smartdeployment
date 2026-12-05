@@ -41,13 +41,17 @@ cassandra_compatibility() {
          (if $container.value[$name].timeoutSeconds!=10 then
             {op:"add",path:("/spec/template/spec/containers/"+($container.key|tostring)+"/"+$name+"/timeoutSeconds"),value:10} else empty end),
          (if $name=="livenessProbe" and $container.value[$name].failureThreshold!=6 then
-            {op:"add",path:("/spec/template/spec/containers/"+($container.key|tostring)+"/livenessProbe/failureThreshold"),value:6} else empty end)]' \
+            {op:"add",path:("/spec/template/spec/containers/"+($container.key|tostring)+"/livenessProbe/failureThreshold"),value:6} else empty end)] +
+        [($container.value.env // [] | map(select(.name!="MAX_HEAP_SIZE" and .name!="MAX_DIRECT_MEMORY_SIZE")) +
+          [{name:"MAX_HEAP_SIZE",value:"6G"},{name:"MAX_DIRECT_MEMORY_SIZE",value:"2G"}]) as $env |
+          if $container.value.env!=$env then
+            {op:"add",path:("/spec/template/spec/containers/"+($container.key|tostring)+"/env"),value:$env} else empty end]' \
         "$WORKDIR/cassandra.json" >"$WORKDIR/cassandra-patch.json"
     if jq -e 'length>1' "$WORKDIR/cassandra-patch.json" >/dev/null; then
         run 30 kubectl -n infrastructure patch statefulset cassandra --type=json --patch-file "$WORKDIR/cassandra-patch.json"
         wait_workloads infrastructure statefulset/cassandra
     fi
-    emit '{"type":"cassandra-probes","timeoutSeconds":10,"livenessFailureThreshold":6}'
+    emit '{"type":"cassandra-probes","timeoutSeconds":10,"livenessFailureThreshold":6,"heapMax":"6G","directMemoryMax":"2G"}'
 }
 
 resolver_preflight() {
@@ -118,12 +122,14 @@ install_reconciler() {
     discover_dns "$WORKDIR/guard-dns-egress.json"
     local checksum
     checksum=$(cat "$DEPLOYMENT/reconcile.sh" "$JSON_LIB_DIR/filters.jq" | sha256sum | cut -d ' ' -f 1)
-    jq -L "$JSON_LIB_DIR" --arg image "$(config_value '.runtimeImage')" --arg checksum "$checksum" \
+    jq -L "$JSON_LIB_DIR" --arg image "$(config_value '.runtimeImage')" \
+        --arg pullSecret "$(config_value '.runtimeImagePullSecret')" --arg checksum "$checksum" \
         --rawfile script "$DEPLOYMENT/reconcile.sh" --rawfile filters "$JSON_LIB_DIR/filters.jq" --slurpfile egress "$WORKDIR/api-egress.json" \
         --slurpfile dns "$WORKDIR/guard-dns-egress.json" --slurpfile api "$WORKDIR/api-service.json" '
         include "filters";
         .items |= map(if .kind=="ConfigMap" then .data={"reconcile.sh":$script,"filters.jq":$filters}
         elif .kind=="Deployment" then .spec.template.spec.containers[0].image=$image |
+            .spec.template.spec.imagePullSecrets=(if $pullSecret=="" then [] else [{name:$pullSecret}] end) |
             .spec.template.spec.containers[0].env=[
                 {name:"OCM_GUARD_API_ADDRESS",value:$api[0].spec.clusterIP},
                 {name:"OCM_GUARD_API_PORT",value:($api[0]|api_https_port|.port|tostring)}] |
@@ -277,6 +283,12 @@ native_startup() {
     [[ $(optional_value '.runtimeServices.didcomm') != '' ]] || targets+=(didcomm-connector)
     while ((SECONDS-started < TIMEOUT_SECONDS)); do
         kube_json "$WORKDIR/startup-deployments.json" -n ocm-wstack get deployments -o json
+        jq -L "$JSON_LIB_DIR" --slurpfile c "$CONFIG" 'include "filters"; native_empty_pull_patches($c[0])' \
+            "$WORKDIR/startup-deployments.json" >"$WORKDIR/native-empty-pulls.json"
+        while IFS= read -r name; do
+            jq --arg name "$name" '.[]|select(.name==$name)|.patch' "$WORKDIR/native-empty-pulls.json" >"$WORKDIR/native-pull-patch.json"
+            run 30 kubectl -n ocm-wstack patch deployment "$name" --type=json --patch-file "$WORKDIR/native-pull-patch.json"
+        done < <(jq -r '.[].name' "$WORKDIR/native-empty-pulls.json")
         native_credential_status
         refresh_pending_credentials
         jq '[.items[]|select(.metadata.name=="credential-retrieval-service")][0]' "$WORKDIR/startup-deployments.json" >"$WORKDIR/retrieval-deployment.json"

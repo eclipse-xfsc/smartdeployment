@@ -34,10 +34,12 @@
     "retrieval": "http://credential-retrieval-service.ocm-wstack.svc.cluster.local:8080",
     "signer": "http://signer.ocm-wstack.svc.cluster.local:8080",
     "status": "http://status-list-service.ocm-wstack.svc.cluster.local:8080",
-    "didcomm": "http://didcomm-connector.ocm-wstack.svc.cluster.local:9090"
+    "didcomm": "http://didcomm-connector.ocm-wstack.svc.cluster.local:9090",
+    "resolver": "http://universal-resolver-service.infrastructure.svc.cluster.local:8080"
   },
   "issuerBootstrapUrl": "http://dummycontentsigner.ocm-wstack.svc.cluster.local:8080",
   "managedUpstreamTenant": true,
+  "issuerPublicOrigin": "@TENANT_URL@",
   "issuerCredentialEndpoint": "@TENANT_URL@/api/credential",
   "credentialTypes": []
 }

@@ -35,6 +35,12 @@ spec:
     {{- end }}
     - to: [{podSelector: {}}]
       ports: [{protocol: TCP, port: 80}, {protocol: TCP, port: 8080}, {protocol: TCP, port: 9090}, {protocol: TCP, port: 8083}, {protocol: TCP, port: 4222}, {protocol: TCP, port: 27017}]
+    {{- range .Values.nativeNamespaces }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ . | quote }}}
+      ports: [{protocol: TCP, port: 8080}, {protocol: TCP, port: 9090}, {protocol: TCP, port: 4222}]
+    {{- end }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

@@ -1,0 +1,40 @@
+{{- $sdjwt := .Values.nativeImageOverrides.sdjwt | default dict }}
+{{- $storage := .Values.nativeImageOverrides.storage | default dict }}
+{{- $didcomm := .Values.nativeImageOverrides.didcomm | default dict }}
+{{- $retrieval := .Values.nativeImageOverrides.retrieval | default dict }}
+{{- if or $sdjwt.pullSecrets $storage.pullSecrets $didcomm.pullSecrets $retrieval.pullSecrets }}
+# These pinned charts lack imagePullSecrets support. Match only each explicitly
+# configured image; its pull Secret must already exist in ocm-wstack.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: esb-ocm-native-image-pull
+  annotations:
+    pod-policies.kyverno.io/autogen-controllers: none
+spec:
+  background: false
+  rules:
+    {{- range $name, $value := dict "sd-jwt-service" $sdjwt "storage-service" $storage "didcomm-connector" $didcomm "credential-retrieval-service" $retrieval }}
+    {{- if $value.pullSecrets }}
+    - name: {{ $name }}-configured-image-pull
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [ocm-wstack]
+              selector:
+                matchLabels:
+                  app.kubernetes.io/name: {{ $name }}
+      preconditions:
+        all:
+          - key: {{ `"{{ request.object.spec.containers[0].image }}"` }}
+            operator: Equals
+            value: {{ printf "%s/%s:%s" $value.repository $value.name $value.tag | quote }}
+      mutate:
+        patchStrategicMerge:
+          spec:
+            imagePullSecrets:
+              - name: {{ $value.pullSecrets | quote }}
+    {{- end }}
+    {{- end }}
+{{- end }}

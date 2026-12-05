@@ -111,11 +111,18 @@ gateway_ports() {
 gateway_policy() {
     cassandra_compatibility
     gateway_service
+    # This chart adopts the Cassandra policy created before storage startup.
+    # Match Helm 3's client-side merge on Helm 4; SSA conflicts with that
+    # existing policy's field manager. Do not force ownership of other fields.
+    local apply_args=()
+    if [[ $(helm version --short) == v4.* ]]; then apply_args+=(--server-side=false); fi
+    jq '{nativeImageOverrides}' "$CONFIG" >"$WORKDIR/gateway-native-images.json"
     helm_upgrade security esb-ocm-gateway upgrade --install esb-ocm-gateway "$ROOT/charts-gateway" \
+        -f "$WORKDIR/gateway-native-images.json" \
         -n security --set-string "externalTrafficPolicy=$(config_value '.externalTrafficPolicy')" \
         --set-string "tenantHost=$(config_value '.tenantHost')" \
         --set-string "gatewayClusterIP=$(jq -r '.spec.clusterIP' "$WORKDIR/gateway-service.json")" \
-        --timeout "${TIMEOUT_SECONDS}s"
+        --timeout "${TIMEOUT_SECONDS}s" "${apply_args[@]}"
     local policy
     for policy in tenant-routing envoy-traffic didcomm-startup retrieval-startup; do
         wait_resource_condition "clusterpolicy/esb-ocm-$policy" Ready "$TIMEOUT_SECONDS"

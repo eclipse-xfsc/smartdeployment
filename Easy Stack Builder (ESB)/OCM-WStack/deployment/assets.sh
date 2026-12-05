@@ -26,6 +26,16 @@ def dns_name:
     type == "string" and length > 0 and length <= 253 and
     (split(".") | all(length <= 63 and test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")));
 
+def refresh_endpoint:
+    . == "" or (test("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^#[:space:]]*)?$") and
+        contains("{credentialId}") and
+        (gsub("\\{(credentialId|tenantId|accountId|groupId)\\}"; "value") | test("[{}]") | not));
+
+def clearing_endpoint:
+    . == "" or (test("^https://[a-z0-9.-]+/[A-Za-z0-9._~/%-]+$") and
+        (endswith("/") | not) and
+        (capture("^https://(?<host>[^/]+)/").host | dns_name and (test("^[0-9.]+$") | not)));
+
 def normalize_config:
     . as $input |
     {
@@ -46,11 +56,17 @@ def normalize_config:
         lbLocation:(.lbLocation | text), lbNetworkZone:(.lbNetworkZone | text),
         lbType:(.lbType | text), lbPrivate:(.lbPrivate | enabled),
         runtimeEnabled:true, runtimeImage:((.runtimeImage | nonempty) // "ecofacis/xfsc-orce:2.0.15"),
+        runtimeImagePullSecret:((.runtimeImagePullSecret | nonempty) // ""),
         orceStorageSize:((.orceStorageSize|nonempty) // "3Gi"), mongoStorageSize:((.mongoStorageSize|nonempty) // "5Gi"),
         useExternalMongo:(.useExternalMongo | enabled),
         editorUsername:((.editorUsername|nonempty) // "admin"), uiAdminUsername:((.uiAdminUsername|nonempty) // "admin"),
         uiAdminEmail:((.uiAdminEmail|nonempty) // (.emailAddress|nonempty) // .email // ""),
-        runtimeServices:(.runtimeServices | object_value)
+        runtimeServices:(.runtimeServices | object_value),
+        nativeImageOverrides:(.nativeImageOverrides | object_value),
+        peerHosts:((.peerHosts // []) | if type == "string" then fromjson else . end),
+        trustedStatusIssuers:(.trustedStatusIssuers // []),
+        credentialRefreshUrl:(.credentialRefreshUrl | text),
+        clearingCenterUrl:(.clearingCenterUrl | text)
     }
     | require_that(.procedureVersion == 12; "Configuration must use procedureVersion 12.")
     | require_that(.instanceName | test("^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$"); "Invalid instance name.")
@@ -68,8 +84,24 @@ def normalize_config:
     | require_that([.lbLocation,.lbNetworkZone,.lbType] | all(. == "" or test("^[a-z0-9/-]{1,64}$")); "Invalid load-balancer setting.")
     | require_that([.orceStorageSize,.mongoStorageSize] | all(test("^[1-9][0-9]*(Gi|Mi)$")); "PVC sizes require positive Mi or Gi quantities.")
     | require_that(.runtimeImage == "" or ((.runtimeImage | test("^[a-zA-Z0-9_./:@-]+$")) and (.runtimeImage | endswith(":latest") | not)); "Select a tagged runtime image.")
+    | require_that(.runtimeImagePullSecret == "" or (.runtimeImagePullSecret | test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")); "Invalid runtime image pull Secret name.")
     | require_that([.editorUsername,.uiAdminUsername] | all(test("^[A-Za-z0-9_.@-]{1,64}$")); "Invalid administrator username.")
-    | require_that(.runtimeServices | to_entries | all((.key | IN("storage","retrieval","signer","status","didcomm","issuerBootstrap")) and (.value | type == "string" and test("^https?://[^/@?#[:space:]]+(:[0-9]+)?(/[^?#[:space:]]*)?$"))); "Invalid native service override.")
+    | require_that(.runtimeServices | to_entries | all((.key | IN("storage","retrieval","signer","status","didcomm","resolver","issuerBootstrap")) and (.value | type == "string" and test("^https?://[^/@?#[:space:]]+(:[0-9]+)?(/[^?#[:space:]]*)?$"))); "Invalid native service override.")
+    | require_that(.peerHosts | type == "array" and length <= 32 and all(dns_name and contains(".")); "Peer hosts must be an explicit array of DNS hostnames.")
+    | .peerHosts |= unique
+    | require_that(.trustedStatusIssuers | type == "array" and length <= 32 and all(
+        type == "object" and (.publicOrigin | type == "string" and test("^https://[a-z0-9.-]+(:[0-9]{1,5})?$")) and
+        (.tenant | type == "string" and test("^[a-z][a-z0-9_-]{0,39}$")) and
+        (.issuerDids | type == "array" and length > 0 and length <= 32 and all(type == "string" and startswith("did:")))); "Invalid trusted status issuer configuration.")
+    | require_that(.credentialRefreshUrl | refresh_endpoint; "Refresh URL must include {credentialId}; only documented scope placeholders are supported outside the authority.")
+    | require_that(.clearingCenterUrl | clearing_endpoint; "Clearing URL must be an HTTPS DNS endpoint with a non-root path and no port, credentials, query, fragment or trailing slash.")
+    | require_that(.nativeImageOverrides | to_entries | all(
+        (.key | IN("signer","sdjwt","status","contentsigner","storage","didcomm","retrieval")) and
+        (.value | type == "object" and (keys - ["repository","name","tag","pullSecrets"] | length == 0) and
+            (.repository | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:/-]*$")) and
+            (.name | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._/-]*$")) and
+            (.tag | type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9_.-]*@sha256:[a-f0-9]{64}$")) and
+            ((.pullSecrets // "") | type == "string" and (. == "" or dns_name)))); "Native image overrides require a supported service and a digest-pinned image.")
     | require_that(.lbAnnotations | to_entries | all((.key | test("^[a-zA-Z0-9./_-]+$")) and (.value == null or (.value | type == "string"))); "Invalid load-balancer annotations.")
     | require_that((.externalDns and .dnsProvider == "custom" | not) or (.dnsValues.provider.name | type == "string"); "Custom DNS requires provider.name.")
     | .tenantHost = (.tenantSubdomain + "." + .domain)
@@ -172,6 +204,28 @@ def network_overrides($lock):
 
 def helm_value: tojson | tojson | tojson;
 
+# Only Argo skips managed CRDs. The preflight render still includes them so
+# ESB can validate installed APIs and plan every missing Envoy CRD.
+def envoy_application_values($managed):
+    . + (if $managed == true then {"envoy-gateway":{crds:{enabled:false}}} else {} end);
+
+# Envoy 1.9 (pinned by the native chart) uses Gateway API 1.6. Existing
+# provider CRDs stay untouched; only absent CRDs are installed by ESB.
+def gateway_crd_plan($live):
+    ($live.items | map({key:.metadata.name,value:.}) | from_entries) as $existing |
+    [.[] | select(.kind=="CustomResourceDefinition")] as $desired |
+    [$desired[] | . as $d | $existing[.metadata.name] as $l | select($l!=null) |
+        require_that($d.spec.group!="gateway.networking.k8s.io" or
+            ($l.metadata.annotations["gateway.networking.k8s.io/bundle-version"] // "" | test("^v1\\.6\\."));
+            "The pinned Envoy release requires Gateway API 1.6") |
+        # Envoy 1.9 uses the current API version; deprecated aliases such as
+        # BackendTLSPolicy v1alpha3 need not exist in the provider's standard bundle.
+        require_that([$d.spec.versions[] | select(.storage) | .name] -
+            [$l.spec.versions[] | select(.served) | .name] == [];
+            "Installed CRD \($d.metadata.name) does not serve the required API version") |
+        $d.metadata.name] as $retained |
+    {retained:$retained,missing:[$desired[] | select($existing[.metadata.name]==null)]};
+
 def network_values($lock):
     . as $c | network_overrides($lock) | to_entries | to_entries |
     map(.key as $i | .value as $v |
@@ -179,9 +233,15 @@ def network_values($lock):
         (if $v.key == "INFRA/network/external-dns" then
             "    repoURL: https://kubernetes-sigs.github.io/external-dns/\n    targetRevision: \($lock.helmPins["external-dns"]|tojson)\n    path: null\n    chart: external-dns\n"
          else "" end) +
-        "    helm:\n      valuesObject: null\n" +
+        "    helm:\n" +
+        (if $v.key == "INFRA/network/envoy" and $c.gatewayApiManaged == true then
+            "      skipCrds: true\n"
+         else "" end) +
+        # Argo uses valuesObject instead of values when both exist. Keep all
+        # overrides in values so disabling CRDs cannot discard provider settings.
+        "      valuesObject: null\n" +
         (if $v.key == "INFRA/network/external-dns" then "      valueFiles: []\n      parameters: []\n" else "" end) +
-        "      values: {{ \((if $v.key == "INFRA/network/external-dns" then $v.value["external-dns"] else $v.value end)|helm_value) }}" +
+        "      values: {{ \((if $v.key == "INFRA/network/external-dns" then $v.value["external-dns"] elif $v.key == "INFRA/network/envoy" then ($v.value|envoy_application_values($c.gatewayApiManaged)) else $v.value end)|helm_value) }}" +
         (if $v.key == "INFRA/network/envoy" then "\n  ignoreDifferences:\n    - group: gateway.envoyproxy.io\n      kind: EnvoyProxy\n      name: envoy\n      namespace: infrastructure\n      jsonPointers:\n        - /spec/provider/kubernetes/envoyService/externalTrafficPolicy\n  syncPolicy:\n    syncOptions:\n      - CreateNamespace=true\n      - ServerSideApply=true\n      - RespectIgnoreDifferences=true" else "" end)
     ) | (join("\n") + "\n{{ end }}\n") as $patch |
     {tag:$lock.argoRevision,excludes:(["INFRA/network/bind9","INFRA/network/cluster-issuer"] +
@@ -192,8 +252,44 @@ def native_values($lock; $overrides; $routing):
     map(.key as $i | .value as $v |
         "{{ \(if $i == 0 then "if" else "else if" end) eq .path.path \($v.key|tojson) }}\n  source:\n    helm:\n      valuesObject: null\n      values: {{ \($v.value|helm_value) }}") |
     (join("\n") + "\n{{ end }}\n") as $conditional |
-    {tag:$lock.argoRevision,esbTemplatePatch:($routing+$conditional)} +
+    # The injector reorders the chart-owned Storage URL in env. Kubernetes SSA
+    # compares this named list correctly without ignoring the configured endpoint.
+    ("{{ if eq .path.path \"OCM W-Stack/Credential Verification Service Chart\" }}\nmetadata:\n  annotations:\n    argocd.argoproj.io/compare-options: ServerSideDiff=true\n{{ end }}\n") as $verifierDiff |
+    {tag:$lock.argoRevision,esbTemplatePatch:($verifierDiff+$routing+$conditional)} +
     (if $c.ocmExcludes != null then {excludes:$c.ocmExcludes} else {} end);
+
+# Explicit review builds survive deploy/repair and the same values are used by
+# preflight and Argo. No private registry or test image is a packaged default.
+def native_image_values($config):
+    {signer:["OCM W-Stack/Crypto Service","signer"],
+     sdjwt:["OCM W-Stack/SdJwt Service","sd-jwt-service"],
+     status:["OCM W-Stack/Status List Service Chart","status-list-service"],
+     contentsigner:["OCM W-Stack/Dummy Content Signer","dummycontentsigner"],
+     storage:["OCM W-Stack/Storage Service","storage-service"],
+     didcomm:["OCM W-Stack/Didcomm","didcomm-connector"],
+     retrieval:["OCM W-Stack/Credential Retrieval","credential-retrieval-service"]} as $charts |
+    reduce (($config.nativeImageOverrides // {}) | to_entries[]) as $item (.;
+        ($charts[$item.key]) as $chart |
+        .[$chart[0]][$chart[1]].image = ((.[$chart[0]][$chart[1]].image // {}) + $item.value + {sha:""}));
+
+# Older native charts rendered imagePullSecrets: [{}]. Argo cannot calculate
+# its structured merge diff until that invalid entry has a merge key.
+def native_empty_pull_patches($config):
+    {signer:"signer",contentsigner:"dummycontentsigner",storage:"storage-service",didcomm:"didcomm-connector",retrieval:"credential-retrieval-service"} as $names |
+    [.items[] as $deployment | ($config.nativeImageOverrides // {} | to_entries[]) as $override |
+      select($deployment.metadata.name == $names[$override.key] and
+        ($override.value.pullSecrets // "") != "" and $deployment.spec.template.spec.imagePullSecrets == [{}]) |
+      {name:$deployment.metadata.name,patch:[
+        {op:"test",path:"/metadata/resourceVersion",value:$deployment.metadata.resourceVersion},
+        {op:"test",path:"/spec/template/spec/imagePullSecrets",value:[{}]},
+        {op:"replace",path:"/spec/template/spec/imagePullSecrets",value:[{name:$override.value.pullSecrets}]}]}];
+
+def runtime_integration_values($config):
+    .offerIssuerHosts = ((.offerIssuerHosts + ($config.peerHosts // [])) | unique) |
+    .relationshipHosts = ((.relationshipHosts + ($config.peerHosts // [])) | unique) |
+    if ($config.trustedStatusIssuers // [] | length) > 0 then .trustedStatusIssuers=$config.trustedStatusIssuers else . end |
+    if ($config.credentialRefreshUrl // "") != "" then .credentialRefreshUrl=$config.credentialRefreshUrl else . end |
+    if ($config.clearingCenterUrl // "") != "" then .clearingCenter.url=$config.clearingCenterUrl else . end;
 
 def tenant_values($defaults):
     . as $c |
@@ -499,7 +595,8 @@ def native_credential_status($claims; $external; $secrets):
 
 def credential_refresh_targets($pending; $claims; $planned):
     . as $external |
-    [$pending.pending[] | select(.present==false and .claimReason=="ClaimSecretPending") |
+    [$pending.pending[] | select((.present==false and .claimReason=="ClaimSecretPending") or
+        (.externalSecretReason=="SecretDeleted" and .claimReady==true)) |
      . as $waiting |
      [$claims[] | select(.metadata.name==$waiting.claim and .metadata.namespace=="ocm-wstack")][0] as $claim |
      [$external[] | select(.metadata.name==$waiting.externalSecret and .metadata.namespace=="ocm-wstack")][0] as $es |
@@ -510,7 +607,9 @@ def credential_refresh_targets($pending; $claims; $planned):
             $es.spec.secretStoreRef==$expectedSecret.spec.secretStoreRef and
             ([$es.spec.data[]? | {secretKey,remoteRef:{key:.remoteRef.key,property:.remoteRef.property}}] | sort_by(.secretKey))==
             ([$expectedSecret.spec.data[]? | {secretKey,remoteRef:{key:.remoteRef.key,property:.remoteRef.property}}] | sort_by(.secretKey))) |
-     select(any($claim.status.conditions[]?; .type=="Ready" and .status=="False" and .reason=="ClaimSecretPending" and
+     select(any($claim.status.conditions[]?; .type=="Ready" and
+        ((.status=="False" and .reason=="ClaimSecretPending") or
+         (.status=="True" and $waiting.externalSecretReason=="SecretDeleted")) and
         (.observedGeneration // $claim.status.observedGeneration)==$claim.metadata.generation)) |
      select(($es.metadata.uid // "")!="" and ($es.metadata.resourceVersion // "")!="") |
      $es] | unique_by(.metadata.uid);

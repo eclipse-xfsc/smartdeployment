@@ -1,3 +1,4 @@
 externalTrafficPolicy: Cluster
 tenantHost: ""
 gatewayClusterIP: ""
+nativeImageOverrides: {}

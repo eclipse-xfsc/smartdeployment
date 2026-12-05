@@ -64,11 +64,18 @@ def login(api):
 @given('I am signed in as the test operator')
 def signed_in(context):
     context.api = context.session_api
+    previous_failure = context.session_state.get('loginFailure')
+    assert not previous_failure, 'Test-session setup already failed; no login retry: ' + str(previous_failure)
     if not context.session_state['active']:
-        context.login_response, context.login_started = login(context.api)
-        context.session_state['active'] = True
-        assert not data(context.login_response).get('passwordChangeRequired'), (
-            'Complete the initial password change in the UI before running BDD.')
+        try:
+            context.login_response, context.login_started = login(context.api)
+            context.session_state['active'] = True
+            assert not data(context.login_response).get('passwordChangeRequired'), (
+                'Complete the initial password change in the UI before running BDD.')
+        except AssertionError as error:
+            # Keep dependent scenarios failed without repeatedly hitting the login limit.
+            context.session_state['loginFailure'] = str(error)
+            raise
 
 
 @when('I request the application page')
@@ -117,14 +124,29 @@ def alive(context):
 @then('MongoDB and native services are ready without degraded eventing')
 def ready(context):
     body = context.response.payload
-    assert body.get('ready') is True, 'Application/MongoDB is not ready.'
-    assert body.get('nativeReady') is True, 'Native service dependencies are not ready.'
-    assert body.get('degraded') is False, 'NATS event delivery is degraded.'
+    # Preserve the failed dependency at observation time, without dumping response data.
+    details = {key: body.get(key) if isinstance(body.get(key), bool) else None
+               for key in ('ready', 'nativeReady', 'degraded')}
+    details['dependencies'] = []
+    for item in body.get('dependencies', []) if isinstance(body.get('dependencies'), list) else []:
+        if not isinstance(item, dict) or item.get('name') not in ('storage', 'retrieval', 'issuer', 'didcomm', 'nats'):
+            continue
+        check = {'name': item['name'], 'ok': item.get('ok') is True}
+        if isinstance(item.get('httpStatus'), int):
+            check['httpStatus'] = item['httpStatus']
+        code = item.get('code')
+        if isinstance(code, str) and 0 < len(code) <= 80 and all(c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789' for c in code):
+            check['code'] = code
+        details['dependencies'].append(check)
+    diagnostic = json.dumps(details, sort_keys=True)
+    assert body.get('ready') is True, 'Application/MongoDB is not ready: ' + diagnostic
+    assert body.get('nativeReady') is True, 'Native service dependencies are not ready: ' + diagnostic
+    assert body.get('degraded') is False, 'NATS event delivery is degraded: ' + diagnostic
     checks = body.get('dependencies')
     assert isinstance(checks, list) and checks, 'Native readiness checks are missing.'
     assert {'storage', 'retrieval', 'issuer', 'didcomm', 'nats'} <= {item.get('name') for item in checks}, (
         'A required native readiness check is missing.')
-    assert all(item.get('ok') is True for item in checks), 'A native dependency check failed.'
+    assert all(item.get('ok') is True for item in checks), 'A native dependency check failed: ' + diagnostic
 
 
 @then('the session cookie is Secure HttpOnly and SameSite Strict')
@@ -296,7 +318,14 @@ def refresh(context):
 @then('both responses identify the same submitted operation')
 def refresh_replayed(context):
     one, two = context.refresh_first, context.refresh_second
-    assert one.get('state') == two.get('state') == 'submitted'
+    assert one.get('state') == two.get('state')
     assert one.get('requestId') and one['requestId'] == two.get('requestId')
     assert two.get('replayed') is True
-    assert one.get('resourceId') == two.get('resourceId') == fixture_id()
+    if one.get('refreshConfirmation') == 'awaiting-acceptance':
+        assert one['state'] == 'succeeded'
+        assert one.get('replacesCredentialId') == fixture_id()
+        assert one.get('offerUrl'), 'Native renewal must return a replacement offer.'
+        assert not two.get('offerUrl'), 'An unreplayable issuance offer must not be fabricated.'
+    else:
+        assert one.get('state') == 'submitted'
+        assert one.get('resourceId') == two.get('resourceId') == fixture_id()
