@@ -3,6 +3,19 @@
 """Wait for ESB to own a new cluster, then create its optional pull Secret."""
 import argparse, base64, json, pathlib, re, subprocess, time
 
+def read_resource(k, *args):
+    """Retry bounded transient API reads; never retry the Secret create here."""
+    for attempt in range(5):
+        try:
+            r=subprocess.run(k+['get',*args,'-o','json'],capture_output=True,text=True,timeout=40)
+            if r.returncode==0: return json.loads(r.stdout)
+            transient=bool(re.search(r'EOF|connection (reset|refused)|timed out|timeout|TLS handshake|no such host|ServiceUnavailable|TooManyRequests|InternalError|server is currently unable',r.stderr,re.I))
+        except subprocess.TimeoutExpired:
+            transient=True
+        if not transient or attempt==4:
+            raise RuntimeError('Kubernetes read failed; no resources changed')
+        time.sleep(min(2**(attempt+1),15))
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--kubeconfig',required=True); p.add_argument('--cluster-uid',required=True)
     p.add_argument('--tenant-host',required=True); p.add_argument('--dockerconfig',required=True); p.add_argument('--name',default='esb-native-pull')
@@ -14,9 +27,7 @@ def main():
     if any(not (x.get('auth') or (x.get('username') and x.get('password'))) for x in obj['auths'].values()): raise ValueError('Embedded registry credentials required')
     k=['kubectl','--kubeconfig',a.kubeconfig,'--request-timeout=30s']
     def get(*args):
-        r=subprocess.run(k+['get',*args,'-o','json'],capture_output=True,text=True)
-        if r.returncode: raise RuntimeError('Kubernetes read failed; no resources changed')
-        return json.loads(r.stdout)
+        return read_resource(k,*args)
     if get('namespace','kube-system')['metadata']['uid']!=a.cluster_uid: raise RuntimeError('Wrong cluster UID')
     deadline=time.monotonic()+a.timeout
     while time.monotonic()<deadline:

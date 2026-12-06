@@ -5,7 +5,7 @@
   "tenantId": "mani-demo",
   "tenantRelease": "mani-demo",
   "tenantSubdomain": "mani-demo",
-  "provider": "ionos",
+  "provider": "auto",
   "storageClass": "",
   "externalTrafficPolicy": "Cluster",
   "externalDns": false,
@@ -13,6 +13,6 @@
   "runtimeImage": "ecofacis/xfsc-orce:2.0.15@sha256:cd1ca5f52fb3f907daebc5e1de0dc2032b14d1541b246cedde79b03a47a30973",
   "editorUsername": "admin",
   "uiAdminUsername": "admin",
-  "timeoutSeconds": 1800,
+  "timeoutSeconds": 7200,
   "nativeImageOverrides": {}
 }

@@ -76,7 +76,7 @@ Use the complete configuration and credential-file examples in [README.md](../RE
    count a tenant-only teardown as a clean full-stack reset.
 
 Independent FACIS/IONOS execution, a recorded handover and the selected three README
-procedures still require an independent operator. An assisted DigitalOcean run cannot
+procedures still require an independent operator. An assisted rehearsal cannot
 supply that evidence, even when its software tests pass.
 
 ## Decisions and external inputs still needed
